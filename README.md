@@ -123,3 +123,63 @@ python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 .venv/bin/pytest -v
 ```
+
+## Managing & Upgrading Services
+
+All containers are managed by a single Docker Compose stack at `/opt/arr-stack/docker-compose.yml`. Configs live in `/opt/arr-stack/config/<app>` and media lives in `MEDIA_ROOT`, so stopping, recreating, or upgrading containers never deletes your data or settings.
+
+> **Note on `sudo`:** In Standard mode, your user (added to the `docker` group) can run `docker compose` without `sudo`. In Gluetun VPN mode, `sudo` is required so Docker Compose can read the root-only `/etc/arr-stack/.gluetun.env` file.
+
+### Start, Stop, Restart & Logs (Whole Stack)
+
+```bash
+cd /opt/arr-stack
+
+sudo docker compose ps          # Check container status & health
+sudo docker compose stop        # Stop all containers
+sudo docker compose start       # Start stopped containers
+sudo docker compose down        # Stop & remove containers/network (keeps configs & media)
+sudo docker compose up -d       # Create & start all containers
+sudo docker compose restart     # Restart all containers
+sudo docker compose logs -f     # Follow live logs (Ctrl+C to exit)
+```
+
+### Control a Single Service
+
+Valid service names: `radarr`, `sonarr`, `lidarr`, `prowlarr`, `sabnzbd`, `qbittorrent`, `jellyfin`, `recyclarr`, `bazarr`, `seerr`, `flaresolverr`, `homepage`, `gluetun`.
+
+```bash
+cd /opt/arr-stack
+
+sudo docker compose stop radarr
+sudo docker compose start radarr
+sudo docker compose restart jellyfin
+sudo docker compose logs -f --tail 100 qbittorrent
+```
+
+### Upgrade Containers (Docker Images)
+
+```bash
+cd /opt/arr-stack
+
+# Upgrade the entire stack
+sudo docker compose pull
+sudo docker compose up -d --remove-orphans
+sudo docker image prune -f      # Optional: clean up old unused images
+
+# Or upgrade a single service (e.g. jellyfin)
+sudo docker compose pull jellyfin
+sudo docker compose up -d jellyfin
+```
+
+> **Gluetun note:** When upgrading or recreating `gluetun`, run `sudo docker compose up -d` for the stack (not `gluetun` alone) so containers sharing its network namespace (`qbittorrent`, and `prowlarr` if routed) re-attach cleanly.
+
+### Upgrade the Installer Script
+
+```bash
+cd ~/automated_arr
+git pull
+sudo ./install.sh
+```
+
+Re-running `install.sh` preserves your `/opt/arr-stack/state.json` selections and app configs while pulling the latest images and applying any new features or Compose updates.
