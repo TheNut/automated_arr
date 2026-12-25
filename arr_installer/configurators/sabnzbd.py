@@ -12,7 +12,7 @@ from arr_installer.configurators.base import (
     wait_for_file,
     wait_for_http,
 )
-from arr_installer.constants import CONFIG_DIR, SABNZBD_UNWANTED_EXTENSIONS
+from arr_installer.constants import CONFIG_DIR, SABNZBD_UNWANTED_EXTENSIONS, VPN_CONTAINER
 from arr_installer.models import RuntimeSecrets, StackState
 
 
@@ -39,6 +39,7 @@ def configure_sabnzbd(
     whitelist_hosts = sorted(
         {
             "sabnzbd",
+            VPN_CONTAINER,
             "localhost",
             "127.0.0.1",
             hostname,

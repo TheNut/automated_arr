@@ -200,7 +200,7 @@ class ArrApiClient:
         category_field: str,
         category_value: str,
         host: str = "qbittorrent",
-        port: int = 8081,
+        port: int = 8005,
     ) -> None:
         """Create or update qBittorrent as a download client using the app's own schema."""
         self._upsert_download_client(

@@ -4,8 +4,9 @@ import yaml
 
 from arr_installer.docker.compose import (
     render_compose_yaml,
-    render_env_file,
     render_recyclarr_yaml,
+    stack_apps,
+    stack_env_values,
 )
 from arr_installer.models import NasConfig, StackState, StorageConfig
 
@@ -30,10 +31,12 @@ def test_compose_unified_mounts_and_gpu_passthrough() -> None:
         render_gid=991,
         video_gid=44,
     )
-    rendered = render_compose_yaml(state)
-    doc = yaml.safe_load(rendered)
-
-    services = doc["services"]
+    services = {}
+    for app in stack_apps(state):
+        doc = yaml.safe_load(render_compose_yaml(state, app))
+        assert list(doc["services"]) == [app]  # one app per stack
+        assert doc["networks"] == {"arr_net": {"external": True}}
+        services.update(doc["services"])
     assert set(services.keys()) == {
         "radarr",
         "sonarr",
@@ -47,10 +50,10 @@ def test_compose_unified_mounts_and_gpu_passthrough() -> None:
     # Unified /data mount enforced on all media/download containers
     for name in ("radarr", "sonarr", "lidarr", "sabnzbd", "qbittorrent"):
         assert "${MEDIA_ROOT}:/data" in services[name]["volumes"]
-    # SABnzbd on 8080 and qBittorrent cleanly separated on 8081
+    # SABnzbd on 8080 and qBittorrent cleanly separated on 8005
     assert "8080:8080" in services["sabnzbd"]["ports"]
-    assert "8081:8081" in services["qbittorrent"]["ports"]
-    assert "WEBUI_PORT=8081" in services["qbittorrent"]["environment"]
+    assert "8005:8005" in services["qbittorrent"]["ports"]
+    assert "WEBUI_PORT=8005" in services["qbittorrent"]["environment"]
     assert "${SABNZBD_INCOMPLETE_DIR}:/incomplete" not in services["sabnzbd"]["volumes"]
     assert "${MEDIA_ROOT}/media:/data/media" in services["jellyfin"]["volumes"]
     assert "8096:8096" in services["jellyfin"]["ports"]
@@ -58,8 +61,9 @@ def test_compose_unified_mounts_and_gpu_passthrough() -> None:
     assert "991" in services["jellyfin"]["group_add"]
     assert "44" in services["jellyfin"]["group_add"]
 
-    env_text = render_env_file(state)
-    assert "MEDIA_ROOT=/home/testuser/ARR" in env_text
+    env = stack_env_values(state, render_compose_yaml(state, "radarr"))
+    assert env["MEDIA_ROOT"] == "/home/testuser/ARR"
+    assert "SABNZBD_INCOMPLETE_DIR" not in env  # only what the file uses
 
 
 def test_compose_sabnzbd_local_incomplete_on_nas() -> None:
@@ -72,9 +76,9 @@ def test_compose_sabnzbd_local_incomplete_on_nas() -> None:
             sabnzbd_local_incomplete_path="/opt/arr-stack/incomplete",
         ),
     )
-    doc = yaml.safe_load(render_compose_yaml(state))
+    doc = yaml.safe_load(render_compose_yaml(state, "sabnzbd"))
     assert "${SABNZBD_INCOMPLETE_DIR}:/incomplete" in doc["services"]["sabnzbd"]["volumes"]
-    assert "recyclarr" not in doc["services"]
+    assert stack_apps(state) == ["radarr", "sabnzbd"]
 
 
 def test_recyclarr_yaml_presets() -> None:

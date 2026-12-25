@@ -97,6 +97,18 @@ class VpnConfig:
         return self.enabled and app_id in self.routed_apps
 
 
+def app_host(vpn: VpnConfig, source: str, target: str, lan_ip: str, *, gateway: str = "vpngateway") -> str:
+    """Hostname that `source` must use to reach `target`.
+
+    Apps behind the VPN share the gateway's network, so they see each other on 127.0.0.1 and
+    are seen by everyone else under the gateway's name. Container names may not resolve from
+    behind the VPN, so those apps reach the normal network through the server's LAN address.
+    """
+    if vpn.routes_app(target):
+        return "127.0.0.1" if vpn.routes_app(source) else gateway
+    return lan_ip if vpn.routes_app(source) else target
+
+
 @dataclass
 class IndexerSpec:
     """Ephemeral Prowlarr indexer specification (API keys are never saved to state.json)."""

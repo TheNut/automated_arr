@@ -7,8 +7,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
+import yaml
 
-from arr_installer.constants import CONFIG_DIR, GLUETUN_ENV_FILE
+from arr_installer.constants import GATEWAY_DIR, LEGACY_GLUETUN_ENV_FILE, VPN_CONTAINER
+from arr_installer.docker.envfile import read_env_file
 from arr_installer.models import RuntimeSecrets, VpnConfig
 
 
@@ -203,7 +205,7 @@ def build_gluetun_secret_env(
     vpn: VpnConfig,
     secrets: RuntimeSecrets,
 ) -> dict[str, str]:
-    """Build secret-only environment variables for root-only `/etc/arr-stack/.gluetun.env`."""
+    """Build secret-only environment variables for the gateway stack (Gluetun variable -> value)."""
     env: dict[str, str] = {}
     if vpn.vpn_type == "wireguard":
         if secrets.vpn_wireguard_private_key:
@@ -234,43 +236,131 @@ def build_gluetun_secret_env(
     return env
 
 
-def write_gluetun_env_file(
-    env_vars: dict[str, str],
+CREDENTIAL_VARS: tuple[str, ...] = (
+    "OPENVPN_USER",
+    "OPENVPN_PASSWORD",
+    "WIREGUARD_PRIVATE_KEY",
+    "WIREGUARD_ADDRESSES",
+    "WIREGUARD_PUBLIC_KEY",
+    "WIREGUARD_ENDPOINT_IP",
+    "WIREGUARD_ENDPOINT_PORT",
+    "WIREGUARD_PRESHARED_KEY",
+)
+_PIA_ENV_NAMES = {"OPENVPN_USER": "PIA_USER", "OPENVPN_PASSWORD": "PIA_PWD"}
+
+
+def credential_env_name(vpn: VpnConfig, var: str) -> str:
+    """Name used in the gateway's `.env` for a Gluetun credential variable."""
+    if vpn.provider == "private internet access":
+        return _PIA_ENV_NAMES.get(var, var)
+    return var
+
+
+def stored_credentials(vpn: VpnConfig, env: dict[str, str]) -> dict[str, str]:
+    """Map Gluetun credential variables to the non-empty `.env` names that supply them."""
+    prefix = "WIREGUARD_" if vpn.vpn_type == "wireguard" else "OPENVPN_"
+    return {
+        var: credential_env_name(vpn, var)
+        for var in CREDENTIAL_VARS
+        if var.startswith(prefix) and env.get(credential_env_name(vpn, var))
+    }
+
+
+def missing_credentials(vpn: VpnConfig, env: dict[str, str]) -> list[str]:
+    """Return the `.env` names still needed before the gateway can connect."""
+    spec = get_provider_spec(vpn.provider, vpn.vpn_type)
+    if vpn.vpn_type == "wireguard":
+        needed = ["WIREGUARD_PRIVATE_KEY"]
+        if spec.wg_needs_addresses:
+            needed.append("WIREGUARD_ADDRESSES")
+        if spec.wg_needs_endpoint:
+            needed += ["WIREGUARD_PUBLIC_KEY", "WIREGUARD_ENDPOINT_IP", "WIREGUARD_ENDPOINT_PORT"]
+    elif vpn.provider == "custom":
+        needed = []  # may be embedded in the .ovpn file
+    else:
+        needed = ["OPENVPN_USER", "OPENVPN_PASSWORD"]
+    names = [credential_env_name(vpn, var) for var in needed]
+    return [name for name in names if not env.get(name)]
+
+
+def read_gateway_env(
+    gateway_dir: Path = GATEWAY_DIR,
     *,
-    path: Path = GLUETUN_ENV_FILE,
-    dry_run: bool = False,
-) -> None:
-    """Atomically write root-only 0600 Gluetun credentials env file."""
-    if dry_run:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_file: Path = LEGACY_GLUETUN_ENV_FILE,
+    vpn: VpnConfig | None = None,
+) -> dict[str, str]:
+    """Read the gateway's `.env`, falling back to credentials saved by older versions."""
+    env = read_env_file(gateway_dir / ".env")
+    if vpn is not None and legacy_file.is_file():
+        for line in legacy_file.read_text(encoding="utf-8").splitlines():
+            var, sep, value = line.partition("=")
+            if sep and var in CREDENTIAL_VARS and value:
+                env.setdefault(credential_env_name(vpn, var), value)
+    return env
+
+
+def read_compose_environment(service: dict) -> dict[str, str]:
+    """Normalise a Compose service's `environment` (list or mapping) to a dict."""
+    raw = service.get("environment") or {}
+    if isinstance(raw, dict):
+        return {str(k): "" if v is None else str(v) for k, v in raw.items()}
+    pairs = (str(item).partition("=") for item in raw)
+    return {key: value for key, _, value in pairs}
+
+
+def load_gateway_service(gateway_dir: Path = GATEWAY_DIR) -> dict:
+    """Return the service in an existing gateway compose.yaml ({} if absent or unreadable)."""
+    path = gateway_dir / "compose.yaml"
+    if not path.is_file():
+        return {}
     try:
-        path.parent.chmod(0o700)
-    except PermissionError:
-        pass
-    lines = [f"{k}={v}" for k, v in env_vars.items()]
-    content = "\n".join(lines) + ("\n" if lines else "")
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    try:
-        tmp.chmod(0o600)
-    except PermissionError:
-        pass
-    tmp.replace(path)
-    try:
-        path.chmod(0o600)
-    except PermissionError:
-        pass
+        services = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("services") or {}
+    except (yaml.YAMLError, AttributeError):
+        return {}
+    service = services.get(VPN_CONTAINER)
+    return service if isinstance(service, dict) else {}
+
+
+def import_gateway_config(gateway_dir: Path = GATEWAY_DIR) -> VpnConfig | None:
+    """Read wizard defaults from a vpngateway stack that already exists (e.g. made in Dockge)."""
+    env = read_compose_environment(load_gateway_service(gateway_dir))
+    provider = env.get("VPN_SERVICE_PROVIDER", "")
+    if not provider or "$" in provider:
+        return None
+
+    def literal(key: str) -> str:
+        value = env.get(key, "")
+        return "" if "$" in value else value
+
+    return VpnConfig(
+        enabled=True,
+        provider=provider,
+        vpn_type="wireguard" if env.get("VPN_TYPE", "openvpn").lower() == "wireguard" else "openvpn",
+        server_countries=literal("SERVER_COUNTRIES"),
+        server_regions=literal("SERVER_REGIONS"),
+        port_forwarding=env.get("VPN_PORT_FORWARDING", "").lower() in ("on", "true"),
+        free_only=env.get("FREE_ONLY", "").lower() in ("on", "true"),
+        firewall_vpn_input_ports=literal("FIREWALL_VPN_INPUT_PORTS"),
+        outbound_subnets=literal("FIREWALL_OUTBOUND_SUBNETS"),
+    )
+
+
+def pia_region_lacks_port_forwarding(vpn_provider: str, regions: str) -> bool:
+    """PIA does not offer port forwarding on its US servers."""
+    names = [r.strip().upper() for r in regions.split(",") if r.strip()]
+    return vpn_provider == "private internet access" and any(
+        n == "US" or n.startswith("US ") for n in names
+    )
 
 
 def install_custom_openvpn_config(
     src_path: Path,
     *,
-    config_dir: Path = CONFIG_DIR,
+    gateway_dir: Path = GATEWAY_DIR,
     dry_run: bool = False,
 ) -> Path:
-    """Copy a custom .ovpn/.conf file into `<config_dir>/gluetun/custom.conf`."""
-    dst = config_dir / "gluetun" / "custom.conf"
+    """Copy a custom .ovpn/.conf file into `<gateway_dir>/gluetun/custom.conf`."""
+    dst = gateway_dir / "gluetun" / "custom.conf"
     if dry_run:
         return dst
     if not src_path.exists():
@@ -284,9 +374,9 @@ def install_custom_openvpn_config(
     return dst
 
 
-def read_gluetun_forwarded_port(config_dir: Path = CONFIG_DIR) -> int | None:
+def read_gluetun_forwarded_port(gateway_dir: Path = GATEWAY_DIR) -> int | None:
     """Read Gluetun's active NAT-PMP / PIA forwarded port if written to disk."""
-    pf_file = config_dir / "gluetun" / "forwarded_port"
+    pf_file = gateway_dir / "gluetun" / "forwarded_port"
     if not pf_file.exists():
         return None
     raw = pf_file.read_text(encoding="utf-8", errors="ignore").strip()

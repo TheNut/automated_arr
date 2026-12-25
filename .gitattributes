@@ -1,0 +1,4 @@
+# The installer runs on Linux: keep Unix line endings even when checked out on Windows
+*.sh text eol=lf
+*.py text eol=lf
+*.j2 text eol=lf

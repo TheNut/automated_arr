@@ -21,14 +21,21 @@ from arr_installer.configurators.radarr import configure_radarr
 from arr_installer.configurators.recyclarr import configure_recyclarr
 from arr_installer.configurators.sabnzbd import configure_sabnzbd
 from arr_installer.configurators.sonarr import configure_sonarr
-from arr_installer.constants import CONFIG_DIR, GLUETUN_ENV_FILE
-from arr_installer.docker.compose import compose_down, compose_up, write_compose_files
+from arr_installer.constants import CONFIG_DIR, STACKS_DIR
+from arr_installer.docker.compose import (
+    check_container_conflicts,
+    migrate_legacy_stack,
+    read_qbittorrent_login,
+    stack_name,
+    stacks_down,
+    stacks_up,
+    write_stack_files,
+)
 from arr_installer.docker.vpn import (
     build_gluetun_secret_env,
     install_custom_openvpn_config,
-    write_gluetun_env_file,
 )
-from arr_installer.models import IndexerSpec, MigrationAction, RuntimeSecrets, StackState
+from arr_installer.models import IndexerSpec, MigrationAction, RuntimeSecrets, StackState, app_host
 from arr_installer.state import diff_states, load_state, save_state
 from arr_installer.system.nas import apply_nas_mount
 from arr_installer.system.storage import ensure_trash_directories, migrate_storage_data
@@ -37,7 +44,6 @@ from arr_installer.system.ubuntu import (
     ensure_docker_installed,
     ensure_system_packages,
     get_docker_gid,
-    lan_subnet_for_ip,
 )
 from arr_installer.ui.wizard import WizardResult, run_wizard
 from arr_installer.verify import run_verification
@@ -67,7 +73,7 @@ def _load_non_interactive(
         or "outbound_subnets" not in raw.get("vpn", {})
         or state.vpn.outbound_subnets == "192.168.0.0/16,10.0.0.0/8,172.16.0.0/12"
     ):
-        state.vpn.outbound_subnets = lan_subnet_for_ip(sys_info.primary_ip)
+        state.vpn.outbound_subnets = sys_info.lan_subnet
 
     secrets_raw = raw.get("secrets", {})
     admin_user = secrets_raw.get("admin_username") or state.admin_username or "admin"
@@ -139,10 +145,18 @@ def execute_deployment(
     )
     if state.docker_gid is None:
         state.docker_gid = get_docker_gid()
+    if not dry_run:
+        check_container_conflicts(state)
 
     console.rule("[bold cyan]Phase 2: Storage, NAS Mounts & TRaSH Directories[/bold cyan]")
     if diff.needs_stack_stop_before_storage or (not diff.is_first_install and diff.vpn_changed):
-        compose_down(console, dry_run=dry_run)
+        # The VPN gateway stays up: other containers of yours may be using it
+        stacks_down(existing.apps if existing else [], console, dry_run=dry_run)
+    else:
+        stacks_down(diff.removed_apps, console, dry_run=dry_run)
+    if existing and existing.vpn.enabled and not state.vpn.enabled:
+        stacks_down(["gluetun"], console, dry_run=dry_run)
+    migrate_legacy_stack(console, dry_run=dry_run)
 
     old_mount_point = existing.storage.mount_point if existing else None
     if diff.nas_mount_changed or state.storage.mode == "nas":
@@ -168,39 +182,32 @@ def execute_deployment(
         )
 
     console.rule("[bold cyan]Phase 3: Docker Compose Stack[/bold cyan]")
-    if state.vpn.enabled:
-        if result.secrets.vpn_custom_openvpn_src:
-            install_custom_openvpn_config(
-                Path(result.secrets.vpn_custom_openvpn_src),
-                dry_run=dry_run,
-            )
-        vpn_env = build_gluetun_secret_env(state.vpn, result.secrets)
-        if vpn_env:
-            write_gluetun_env_file(vpn_env, dry_run=dry_run)
-            console.print(
-                f"[green]✓[/green] Saved root-only Gluetun VPN credentials to [cyan]{GLUETUN_ENV_FILE}[/cyan]."
-            )
-        elif not GLUETUN_ENV_FILE.exists() and not dry_run:
-            if state.vpn.provider == "custom" and state.vpn.vpn_type == "openvpn":
-                write_gluetun_env_file({}, dry_run=dry_run)
-            else:
-                raise RuntimeError(
-                    f"Gluetun VPN credentials file {GLUETUN_ENV_FILE} does not exist. "
-                    "Re-run and enter your VPN credentials."
-                )
-    elif not dry_run and GLUETUN_ENV_FILE.exists():
-        GLUETUN_ENV_FILE.unlink(missing_ok=True)
+    if state.vpn.enabled and result.secrets.vpn_custom_openvpn_src:
+        install_custom_openvpn_config(
+            Path(result.secrets.vpn_custom_openvpn_src),
+            dry_run=dry_run,
+        )
+    new_login = (
+        (result.secrets.admin_username, result.secrets.admin_password)
+        if result.secrets.admin_password
+        else None
+    )
+    write_stack_files(
+        state,
+        console,
+        vpn_secrets=build_gluetun_secret_env(state.vpn, result.secrets) if state.vpn.enabled else None,
+        qbittorrent_login=new_login,
+        dry_run=dry_run,
+    )
+    stacks_up(state, console, dry_run=dry_run)
 
-    write_compose_files(state, console, dry_run=dry_run)
-    compose_up(console, pull=True, dry_run=dry_run)
-
-    # Optionally purge removed app configs only after compose --remove-orphans stops them
+    # Optionally purge removed app configs only after their containers are gone
     if result.purge_removed_configs and diff.removed_apps and not dry_run:
         for app_id in diff.removed_apps:
-            cfg = CONFIG_DIR / app_id
-            if cfg.exists():
-                shutil.rmtree(cfg)
-                console.print(f"[dim]Removed config directory {cfg}[/dim]")
+            for folder in (CONFIG_DIR / app_id, STACKS_DIR / stack_name(app_id)):
+                if folder.exists():
+                    shutil.rmtree(folder)
+                    console.print(f"[dim]Removed {folder}[/dim]")
 
     if dry_run:
         console.print("\n[bold green]Dry-run completed without making system changes.[/bold green]")
@@ -208,12 +215,8 @@ def execute_deployment(
 
     console.rule("[bold cyan]Phase 4: TRaSH Guides Auto-Configuration[/bold cyan]")
     sab_key: str | None = None
-    qbit_creds: tuple[str, str] | None = None
-    admin_creds: tuple[str, str] | None = (
-        (result.secrets.admin_username, result.secrets.admin_password)
-        if result.secrets.admin_password
-        else None
-    )
+    qbit_creds = read_qbittorrent_login() if "qbittorrent" in state.apps else None
+    admin_creds = new_login
     arr_keys: dict[str, str] = {}
 
     if "sabnzbd" in state.apps:
@@ -225,34 +228,31 @@ def execute_deployment(
             console=console,
         )
 
-    qbit_via_vpn = state.vpn.routes_app("qbittorrent")
-    qbit_host = "gluetun" if qbit_via_vpn else "qbittorrent"
-    prowlarr_internal_url = (
-        "http://gluetun:9696"
-        if state.vpn.routes_app("prowlarr")
-        else "http://prowlarr:9696"
-    )
+    def host(source: str, target: str) -> str:
+        return app_host(state.vpn, source, target, sys_info.primary_ip)
+
     static_qbit_port: int | None = None
     if state.vpn.firewall_vpn_input_ports:
         first_port = state.vpn.firewall_vpn_input_ports.split(",")[0].strip()
         if first_port.isdigit():
             static_qbit_port = int(first_port)
 
-    if "qbittorrent" in state.apps:
+    if qbit_creds:
         if (
             existing is not None
             and "qbittorrent" in existing.apps
             and not result.secrets.admin_password
+            and not diff.vpn_changed
         ):
             console.print(
                 "[green]✓[/green] qBittorrent already configured "
                 "(preserving existing settings & credentials)."
             )
         else:
-            qbit_creds = configure_qbittorrent(
-                result.secrets,
+            configure_qbittorrent(
+                *qbit_creds,
                 console=console,
-                via_vpn=qbit_via_vpn,
+                via_vpn=state.vpn.routes_app("qbittorrent"),
                 vpn_port_forwarding=state.vpn.port_forwarding,
                 static_listen_port=static_qbit_port,
             )
@@ -261,7 +261,8 @@ def execute_deployment(
         arr_keys["radarr"] = configure_radarr(
             sabnzbd_api_key=sab_key,
             qbittorrent_creds=qbit_creds,
-            qbittorrent_host=qbit_host,
+            qbittorrent_host=host("radarr", "qbittorrent"),
+            sabnzbd_host=host("radarr", "sabnzbd"),
             admin_creds=admin_creds,
             console=console,
         )
@@ -270,7 +271,8 @@ def execute_deployment(
         arr_keys["sonarr"] = configure_sonarr(
             sabnzbd_api_key=sab_key,
             qbittorrent_creds=qbit_creds,
-            qbittorrent_host=qbit_host,
+            qbittorrent_host=host("sonarr", "qbittorrent"),
+            sabnzbd_host=host("sonarr", "sabnzbd"),
             admin_creds=admin_creds,
             console=console,
         )
@@ -279,14 +281,15 @@ def execute_deployment(
         arr_keys["lidarr"] = configure_lidarr(
             sabnzbd_api_key=sab_key,
             qbittorrent_creds=qbit_creds,
-            qbittorrent_host=qbit_host,
+            qbittorrent_host=host("lidarr", "qbittorrent"),
+            sabnzbd_host=host("lidarr", "sabnzbd"),
             admin_creds=admin_creds,
             console=console,
         )
 
     if "flaresolverr" in state.apps:
         wait_for_http("http://127.0.0.1:8191/health", timeout=60.0)
-        console.print("[green]✓[/green] FlareSolverr ready on [cyan]http://flaresolverr:8191[/cyan].")
+        console.print("[green]✓[/green] FlareSolverr ready.")
 
     if "prowlarr" in state.apps:
         arr_keys["prowlarr"] = configure_prowlarr(
@@ -294,8 +297,13 @@ def execute_deployment(
             removed_apps=diff.removed_apps,
             admin_creds=admin_creds,
             indexers=result.secrets.indexers,
-            prowlarr_internal_url=prowlarr_internal_url,
-            flaresolverr_url="http://flaresolverr:8191" if "flaresolverr" in state.apps else None,
+            app_hosts={a: host("prowlarr", a) for a in arr_keys},
+            prowlarr_hosts={a: host(a, "prowlarr") for a in arr_keys},
+            flaresolverr_url=(
+                f"http://{host('prowlarr', 'flaresolverr')}:8191"
+                if "flaresolverr" in state.apps
+                else None
+            ),
             console=console,
         )
 
@@ -304,6 +312,8 @@ def execute_deployment(
         bazarr_key = configure_bazarr(
             radarr_api_key=arr_keys.get("radarr"),
             sonarr_api_key=arr_keys.get("sonarr"),
+            radarr_host=host("bazarr", "radarr"),
+            sonarr_host=host("bazarr", "sonarr"),
             admin_creds=admin_creds,
             console=console,
         )

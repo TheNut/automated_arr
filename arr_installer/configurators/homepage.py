@@ -10,8 +10,8 @@ from typing import Any
 import yaml
 from rich.console import Console
 
-from arr_installer.constants import CONFIG_DIR, JELLYFIN_API_KEY_FILE
-from arr_installer.models import StackState
+from arr_installer.constants import CONFIG_DIR, JELLYFIN_API_KEY_FILE, VPN_CONTAINER
+from arr_installer.models import StackState, app_host
 
 
 def _read_optional_text(path: Path) -> str:
@@ -87,8 +87,8 @@ def build_homepage_configs(
     arr_group: list[dict[str, Any]] = []
     dl_group: list[dict[str, Any]] = []
 
-    qbit_internal_host = "gluetun" if state.vpn.routes_app("qbittorrent") else "qbittorrent"
-    prowlarr_internal_host = "gluetun" if state.vpn.routes_app("prowlarr") else "prowlarr"
+    def host(app_id: str) -> str:
+        return app_host(state.vpn, "homepage", app_id, primary_ip)
 
     # Media & Requests
     if "jellyfin" in state.apps:
@@ -137,7 +137,7 @@ def build_homepage_configs(
         if bazarr_api_key:
             entry["widget"] = {
                 "type": "bazarr",
-                "url": "http://bazarr:6767",
+                "url": f"http://{host('bazarr')}:6767",
                 "key": bazarr_api_key,
             }
         media_group.append({"Bazarr": entry})
@@ -159,7 +159,7 @@ def build_homepage_configs(
             if arr_api_keys.get(app_id):
                 entry["widget"] = {
                     "type": app_id,
-                    "url": f"http://{app_id}:{port}",
+                    "url": f"http://{host(app_id)}:{port}",
                     "key": arr_api_keys[app_id],
                 }
             arr_group.append({label: entry})
@@ -175,7 +175,7 @@ def build_homepage_configs(
         if arr_api_keys.get("prowlarr"):
             entry["widget"] = {
                 "type": "prowlarr",
-                "url": f"http://{prowlarr_internal_host}:9696",
+                "url": f"http://{host('prowlarr')}:9696",
                 "key": arr_api_keys["prowlarr"],
             }
         arr_group.append({"Prowlarr": entry})
@@ -216,7 +216,7 @@ def build_homepage_configs(
         if sabnzbd_api_key:
             entry["widget"] = {
                 "type": "sabnzbd",
-                "url": "http://sabnzbd:8080",
+                "url": f"http://{host('sabnzbd')}:8080",
                 "key": sabnzbd_api_key,
             }
         dl_group.append({"SABnzbd": entry})
@@ -224,7 +224,7 @@ def build_homepage_configs(
     if "qbittorrent" in state.apps:
         entry = {
             "icon": "qbittorrent.png",
-            "href": f"http://{primary_ip}:8081",
+            "href": f"http://{primary_ip}:8005",
             "description": "Torrents" + (" (via Gluetun VPN)" if state.vpn.routes_app("qbittorrent") else ""),
             "server": "my-docker",
             "container": "qbittorrent",
@@ -232,7 +232,7 @@ def build_homepage_configs(
         if qbittorrent_creds and qbittorrent_creds[1]:
             entry["widget"] = {
                 "type": "qbittorrent",
-                "url": f"http://{qbit_internal_host}:8081",
+                "url": f"http://{host('qbittorrent')}:8005",
                 "username": qbittorrent_creds[0],
                 "password": qbittorrent_creds[1],
             }
@@ -241,11 +241,11 @@ def build_homepage_configs(
     if state.vpn.enabled:
         dl_group.append(
             {
-                "Gluetun VPN": {
+                "VPN Gateway": {
                     "icon": "gluetun.png",
                     "description": f"{state.vpn.provider} ({state.vpn.vpn_type.upper()} kill-switch)",
                     "server": "my-docker",
-                    "container": "gluetun",
+                    "container": VPN_CONTAINER,
                     "showStats": True,
                 }
             }

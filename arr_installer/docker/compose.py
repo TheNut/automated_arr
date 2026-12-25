@@ -1,22 +1,37 @@
-"""Docker Compose and Recyclarr YAML rendering and lifecycle management."""
+"""Render and run one Dockge-compatible Compose stack per app under /opt/stacks."""
 
 from __future__ import annotations
 
+import json
+import re
+import shutil
+from datetime import datetime
 from pathlib import Path
 
 from jinja2 import Environment, PackageLoader
 from rich.console import Console
 
 from arr_installer.constants import (
-    COMPOSE_FILE,
     CONFIG_DIR,
     DOCKER_NETWORK,
-    ENV_FILE,
-    GLUETUN_ENV_FILE,
-    STACK_DIR,
+    LEGACY_COMPOSE_FILE,
+    LEGACY_GLUETUN_ENV_FILE,
+    STACKS_DIR,
+    VPN_CONTAINER,
+    VPN_CONTROL_PORT,
 )
+from arr_installer.docker.envfile import read_env_file, update_env_file
 from arr_installer.docker.registry import APP_REGISTRY
-from arr_installer.models import StackState
+from arr_installer.docker.vpn import (
+    CREDENTIAL_VARS,
+    credential_env_name,
+    load_gateway_service,
+    missing_credentials,
+    read_compose_environment,
+    read_gateway_env,
+    stored_credentials,
+)
+from arr_installer.models import StackState, app_host
 from arr_installer.system.ubuntu import run_cmd
 
 _JINJA_ENV = Environment(
@@ -26,52 +41,129 @@ _JINJA_ENV = Environment(
     keep_trailing_newline=True,
 )
 
+# `${NAME}` references, ignoring the escaped `$${NAME}` / `$$NAME` form
+_VAR_RE = re.compile(r"(?<!\$)\$\{([A-Z0-9_]+)\}")
+
+_MANAGED_GATEWAY_ENV = {
+    "VPN_SERVICE_PROVIDER",
+    "VPN_TYPE",
+    "SERVER_COUNTRIES",
+    "SERVER_REGIONS",
+    "TZ",
+    "FIREWALL_OUTBOUND_SUBNETS",
+    "UPDATER_PERIOD",
+    "FREE_ONLY",
+    "VPN_PORT_FORWARDING",
+    "VPN_PORT_FORWARDING_STATUS_FILE",
+    "VPN_PORT_FORWARDING_UP_COMMAND",
+    "PORT_FORWARD_ONLY",
+    "FIREWALL_VPN_INPUT_PORTS",
+    "OPENVPN_CUSTOM_CONFIG",
+    *CREDENTIAL_VARS,
+}
+
+
+def stack_name(app: str) -> str:
+    """Folder, Dockge entry and container name for an app."""
+    return VPN_CONTAINER if app == "gluetun" else app
+
+
+def stack_file(app: str, stacks_dir: Path = STACKS_DIR) -> Path:
+    return stacks_dir / stack_name(app) / "compose.yaml"
+
+
+def stack_apps(state: StackState) -> list[str]:
+    """Apps that get a stack, in start order (the VPN gateway first)."""
+    apps = [
+        app
+        for app in state.apps
+        if app != "recyclarr" or "radarr" in state.apps or "sonarr" in state.apps
+    ]
+    return (["gluetun"] if state.vpn.enabled else []) + apps
+
+
+def _container_port(entry: object) -> str:
+    """Container-side port of a Compose `ports` entry."""
+    if isinstance(entry, dict):
+        return str(entry.get("target", ""))
+    return str(entry).split("/")[0].rsplit(":", 1)[-1]
+
+
+def _gateway_extras(service: dict) -> tuple[list[str], list[str]]:
+    """Ports and variables the user added to the gateway for things we don't manage."""
+    ours = {str(a.port) for a in APP_REGISTRY.values() if a.port} | {"8000"}
+    ports = [
+        str(entry)
+        for entry in service.get("ports") or []
+        if not isinstance(entry, dict) and _container_port(entry) not in ours
+    ]
+    env = [
+        f"{key}={value}"
+        for key, value in read_compose_environment(service).items()
+        if key not in _MANAGED_GATEWAY_ENV
+    ]
+    return ports, env
+
 
 def render_compose_yaml(
     state: StackState,
+    app: str,
     *,
-    gluetun_env_file: Path = GLUETUN_ENV_FILE,
+    credentials: dict[str, str] | None = None,
+    existing_gateway: dict | None = None,
 ) -> str:
-    """Render docker-compose.yml for the chosen apps, storage layout, and optional Gluetun VPN."""
-    template = _JINJA_ENV.get_template("docker-compose.yml.j2")
+    """Render compose.yaml for one app ("gluetun" renders the VPN gateway)."""
     dri_groups: list[int] = []
     if state.render_gid is not None:
         dri_groups.append(state.render_gid)
     if state.video_gid is not None and state.video_gid not in dri_groups:
         dri_groups.append(state.video_gid)
 
-    sabnzbd_local_incomplete = (
-        state.storage.mode == "nas"
-        and state.storage.sabnzbd_incomplete_mode == "local_ssd"
-    )
-    vpn = state.vpn
-    return template.render(
-        apps=state.apps,
+    routed_apps = [a for a in state.apps if state.vpn.routes_app(a)]
+    extra_ports, extra_env = _gateway_extras(existing_gateway or {})
+    gateway_ports = [
+        (f"{APP_REGISTRY[a].port}:{APP_REGISTRY[a].port}", APP_REGISTRY[a].name) for a in routed_apps
+    ] + [(port, "added by you") for port in extra_ports]
+
+    port = APP_REGISTRY[app].port
+    return _JINJA_ENV.get_template("docker-compose.yml.j2").render(
+        app=app,
+        container=stack_name(app),
         registry=APP_REGISTRY,
         network=DOCKER_NETWORK,
-        sabnzbd_local_incomplete=sabnzbd_local_incomplete,
+        gateway=VPN_CONTAINER,
+        control_port=VPN_CONTROL_PORT,
+        port_map=f"{port}:{port}",
+        routed=app in routed_apps,
+        qbit_routed="qbittorrent" in routed_apps,
+        gateway_ports=gateway_ports,
+        extra_env=extra_env,
+        credentials=credentials or {},
+        sabnzbd_local_incomplete=(
+            state.storage.mode == "nas" and state.storage.sabnzbd_incomplete_mode == "local_ssd"
+        ),
         jellyfin_hw_transcoding=state.jellyfin_hw_transcoding,
         jellyfin_media_readonly=state.jellyfin_media_readonly,
         dri_groups=dri_groups,
         docker_gid=state.docker_gid,
-        vpn=vpn,
-        gluetun_env_file=str(gluetun_env_file),
-        qbit_via_vpn=vpn.routes_app("qbittorrent") and "qbittorrent" in state.apps,
-        prowlarr_via_vpn=vpn.routes_app("prowlarr") and "prowlarr" in state.apps,
+        vpn=state.vpn,
     )
 
 
-def render_env_file(state: StackState, *, config_dir: Path = CONFIG_DIR) -> str:
-    """Render `.env` file consumed by docker-compose.yml."""
-    lines = [
-        f"PUID={state.puid}",
-        f"PGID={state.pgid}",
-        f"TZ={state.timezone}",
-        f"CONFIG_DIR={config_dir}",
-        f"MEDIA_ROOT={state.storage.media_root}",
-        f"SABNZBD_INCOMPLETE_DIR={state.storage.sabnzbd_local_incomplete_path}",
-    ]
-    return "\n".join(lines) + "\n"
+def stack_env_values(
+    state: StackState, compose_text: str, *, config_dir: Path = CONFIG_DIR
+) -> dict[str, str]:
+    """Return the non-secret `.env` values that a rendered compose.yaml refers to."""
+    values = {
+        "PUID": str(state.puid),
+        "PGID": str(state.pgid),
+        "TZ": state.timezone,
+        "CONFIG_DIR": str(config_dir),
+        "MEDIA_ROOT": state.storage.media_root,
+        "SABNZBD_INCOMPLETE_DIR": state.storage.sabnzbd_local_incomplete_path,
+    }
+    used = set(_VAR_RE.findall(compose_text))
+    return {key: value for key, value in values.items() if key in used}
 
 
 def render_recyclarr_yaml(state: StackState) -> str:
@@ -80,77 +172,223 @@ def render_recyclarr_yaml(state: StackState) -> str:
     return template.render(
         has_radarr="radarr" in state.apps,
         has_sonarr="sonarr" in state.apps,
+        radarr_host=app_host(state.vpn, "recyclarr", "radarr", ""),
+        sonarr_host=app_host(state.vpn, "recyclarr", "sonarr", ""),
         preset=state.recyclarr_preset,
     )
 
 
-def write_compose_files(
+def read_qbittorrent_login(stacks_dir: Path = STACKS_DIR) -> tuple[str, str] | None:
+    """Return the Web UI login stored in qBittorrent's `.env`, if both values are set."""
+    env = read_env_file(stacks_dir / "qbittorrent" / ".env")
+    user, password = env.get("QBT_USER", ""), env.get("QBT_PASS", "")
+    return (user, password) if user and password else None
+
+
+def write_stack_files(
     state: StackState,
     console: Console,
     *,
-    compose_path: Path = COMPOSE_FILE,
-    env_path: Path = ENV_FILE,
+    vpn_secrets: dict[str, str] | None = None,
+    qbittorrent_login: tuple[str, str] | None = None,
+    stacks_dir: Path = STACKS_DIR,
+    legacy_vpn_env: Path = LEGACY_GLUETUN_ENV_FILE,
     dry_run: bool = False,
 ) -> None:
-    """Write docker-compose.yml and .env to STACK_DIR."""
-    compose_content = render_compose_yaml(state)
-    env_content = render_env_file(state)
+    """Write `<stacks_dir>/<app>/{compose.yaml,.env}` for every selected app.
 
+    `vpn_secrets` maps Gluetun variables to newly entered values. Anything not supplied is
+    kept from the existing `.env` files. Nothing is written if a required secret is missing.
+    """
+    apps = stack_apps(state)
     if dry_run:
-        console.print(f"[dim](dry-run) Would write {compose_path} and {env_path}.[/dim]")
+        for app in apps:
+            console.print(f"[dim](dry-run) Would write {stack_file(app, stacks_dir)} and .env[/dim]")
         return
 
-    compose_path.parent.mkdir(parents=True, exist_ok=True)
-    compose_path.write_text(compose_content, encoding="utf-8")
-    env_path.write_text(env_content, encoding="utf-8")
-    console.print(f"[green]✓[/green] Generated [cyan]{compose_path}[/cyan] and [cyan]{env_path}[/cyan].")
+    secret_updates: dict[str, dict[str, str]] = {}
+    secret_removals: dict[str, set[str]] = {}
+    credentials: dict[str, str] = {}
+    gateway_dir = stacks_dir / VPN_CONTAINER
+    if state.vpn.enabled:
+        env = read_gateway_env(gateway_dir, legacy_file=legacy_vpn_env, vpn=state.vpn)
+        if vpn_secrets:
+            new = {credential_env_name(state.vpn, k): v for k, v in vpn_secrets.items()}
+            # Drop leftovers from a previous provider so they can't be mixed in
+            stale = set(CREDENTIAL_VARS) - set(new)
+            env = {k: v for k, v in env.items() if k not in stale} | new
+            secret_removals["gluetun"] = stale
+        missing = missing_credentials(state.vpn, env)
+        if missing:
+            raise RuntimeError(
+                f"VPN credentials missing: set {', '.join(missing)} in {gateway_dir / '.env'} "
+                "or re-run and enter them."
+            )
+        credentials = stored_credentials(state.vpn, env)
+        secret_updates["gluetun"] = {name: env[name] for name in credentials.values()}
+
+    if "qbittorrent" in apps:
+        login = qbittorrent_login or read_qbittorrent_login(stacks_dir)
+        if login is None:
+            raise RuntimeError(
+                "qBittorrent needs a Web UI username and password. Re-run and choose them, or set "
+                f"QBT_USER and QBT_PASS in {stacks_dir / 'qbittorrent' / '.env'}."
+            )
+        secret_updates["qbittorrent"] = {"QBT_USER": login[0], "QBT_PASS": login[1]}
+
+    for app in apps:
+        path = stack_file(app, stacks_dir)
+        text = render_compose_yaml(
+            state,
+            app,
+            credentials=credentials,
+            existing_gateway=load_gateway_service(gateway_dir) if app == "gluetun" else None,
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.read_text(encoding="utf-8") != text:
+            backup = path.with_name(f"compose.yaml.bak-{datetime.now():%Y%m%d-%H%M%S}")
+            shutil.copy2(path, backup)
+            console.print(f"[dim]Saved previous {path} as {backup.name}[/dim]")
+        path.write_text(text, encoding="utf-8")
+        update_env_file(
+            path.with_name(".env"),
+            stack_env_values(state, text) | secret_updates.get(app, {}),
+            remove=secret_removals.get(app),
+        )
+    console.print(f"[green]✓[/green] Wrote {len(apps)} stacks to [cyan]{stacks_dir}[/cyan].")
 
 
-def compose_down(
-    console: Console,
-    *,
-    stack_dir: Path = STACK_DIR,
-    dry_run: bool = False,
+def _compose(path: Path, *args: str) -> list[str]:
+    return ["docker", "compose", "-f", str(path), *args]
+
+
+def check_container_conflicts(state: StackState, *, stacks_dir: Path = STACKS_DIR) -> None:
+    """Stop early if a container we need to create already belongs to something else."""
+    conflicts: list[str] = []
+    for app in stack_apps(state):
+        name = stack_name(app)
+        res = run_cmd(
+            ["docker", "inspect", "--type", "container", "--format", "{{json .Config.Labels}}", name],
+            check=False,
+            capture=True,
+        )
+        if res.returncode != 0:
+            continue
+        labels = json.loads(res.stdout.strip() or "null") or {}
+        owner = labels.get("com.docker.compose.project.working_dir", "")
+        if owner not in (str(stacks_dir / name), str(LEGACY_COMPOSE_FILE.parent)):
+            conflicts.append(f"{name} (from {owner or 'docker run'})")
+    if conflicts:
+        raise RuntimeError(
+            "These containers already exist outside the folders this installer uses: "
+            f"{', '.join(conflicts)}. Move each one's compose.yaml, .env and data to "
+            f"{stacks_dir}/<name>, or remove the container, then re-run."
+        )
+
+
+def migrate_legacy_stack(console: Console, *, dry_run: bool = False) -> None:
+    """Shut down the single combined stack from older versions so its names are free."""
+    if not LEGACY_COMPOSE_FILE.exists():
+        return
+    console.print("Replacing the old combined stack with one stack per app...")
+    if dry_run:
+        console.print("[dim](dry-run) Would stop the old stack and keep its settings.[/dim]")
+        return
+    run_cmd(_compose(LEGACY_COMPOSE_FILE, "down"))
+    old_config = CONFIG_DIR / "qbittorrent"
+    new_config = STACKS_DIR / "qbittorrent" / "qbittorrent" / "config"
+    if old_config.is_dir() and not new_config.exists():
+        new_config.parent.mkdir(parents=True, exist_ok=True)
+        # `cp -a` keeps file ownership, which shutil.copytree does not
+        run_cmd(["cp", "-a", str(old_config), str(new_config)])
+    LEGACY_COMPOSE_FILE.rename(LEGACY_COMPOSE_FILE.with_name("docker-compose.yml.migrated"))
+
+
+def stacks_down(
+    apps: list[str], console: Console, *, stacks_dir: Path = STACKS_DIR, dry_run: bool = False
 ) -> None:
-    """Stop running stack containers cleanly before storage/mount changes."""
-    compose_file = stack_dir / "docker-compose.yml"
-    if not compose_file.exists():
-        return
-    console.print("Stopping existing *arr containers cleanly...")
-    if dry_run:
-        console.print("[dim](dry-run) Would run: docker compose down[/dim]")
-        return
-    run_cmd(
-        ["docker", "compose", "-f", str(compose_file), "down"],
+    """Stop and remove the containers of the given apps (files and settings stay)."""
+    for app in apps:
+        path = stack_file(app, stacks_dir)
+        if not path.exists():
+            continue
+        if dry_run:
+            console.print(f"[dim](dry-run) Would stop {stack_name(app)}[/dim]")
+            continue
+        console.print(f"Stopping {stack_name(app)}...")
+        run_cmd(_compose(path, "down"), check=False)
+
+
+def _gateway_run_id() -> str:
+    res = run_cmd(
+        ["docker", "inspect", "--format", "{{.Id}} {{.State.StartedAt}}", VPN_CONTAINER],
         check=False,
+        capture=True,
     )
+    return res.stdout.strip() if res.returncode == 0 else ""
 
 
-def compose_up(
-    console: Console,
-    *,
-    stack_dir: Path = STACK_DIR,
-    pull: bool = True,
-    dry_run: bool = False,
+def _containers_using(gateway_id: str) -> list[str]:
+    """Names of all containers attached to the gateway's network."""
+    if not gateway_id:
+        return []
+    ids = run_cmd(["docker", "ps", "-aq"], check=False, capture=True).stdout.split()
+    if not ids:
+        return []
+    res = run_cmd(
+        ["docker", "inspect", "--format", "{{.Name}} {{.HostConfig.NetworkMode}}", *ids],
+        check=False,
+        capture=True,
+    )
+    rows = (line.split(" ", 1) for line in res.stdout.splitlines() if " " in line)
+    return [name.lstrip("/") for name, mode in rows if mode == f"container:{gateway_id}"]
+
+
+def stacks_up(
+    state: StackState, console: Console, *, stacks_dir: Path = STACKS_DIR, dry_run: bool = False
 ) -> None:
-    """Pull images and start/recreate containers with `--remove-orphans`."""
-    compose_file = stack_dir / "docker-compose.yml"
+    """Start every stack: the VPN gateway first, then the apps that depend on it."""
+    apps = stack_apps(state)
     if dry_run:
-        console.print("[dim](dry-run) Would pull images and run docker compose up -d.[/dim]")
+        console.print(f"[dim](dry-run) Would start: {', '.join(map(stack_name, apps))}[/dim]")
         return
-    if pull:
-        console.print("Pulling container images (this may take a moment on first run)...")
-        run_cmd(["docker", "compose", "-f", str(compose_file), "pull", "--quiet"])
-    console.print("Starting containers...")
-    run_cmd(
-        [
-            "docker",
-            "compose",
-            "-f",
-            str(compose_file),
-            "up",
-            "-d",
-            "--remove-orphans",
-        ]
-    )
+
+    exists = run_cmd(["docker", "network", "inspect", DOCKER_NETWORK], check=False, capture=True)
+    if exists.returncode != 0:
+        run_cmd(["docker", "network", "create", DOCKER_NETWORK], capture=True)
+
+    console.print("Pulling container images (this may take a moment on first run)...")
+    for app in apps:
+        run_cmd(_compose(stack_file(app, stacks_dir), "pull", "--quiet"))
+
+    gateway_changed = False
+    if state.vpn.enabled:
+        before = _gateway_run_id()
+        attached = _containers_using(before.split(" ")[0])
+        console.print("Starting the VPN gateway and waiting for it to connect...")
+        res = run_cmd(
+            _compose(stack_file("gluetun", stacks_dir), "up", "-d", "--wait", "--wait-timeout", "180"),
+            check=False,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(
+                f"The VPN gateway did not connect. Check `docker logs {VPN_CONTAINER}`."
+            )
+        gateway_changed = _gateway_run_id() != before
+        others = [name for name in attached if name not in state.apps]
+        if gateway_changed and others:
+            console.print(
+                f"[yellow]![/yellow] {VPN_CONTAINER} was replaced. Redeploy these containers that also "
+                f"use it: [bold]{', '.join(others)}[/bold]"
+            )
+
+    for app in apps:
+        if app == "gluetun":
+            continue
+        args = ["up", "-d", "--remove-orphans"]
+        if gateway_changed and state.vpn.routes_app(app):
+            # Containers sharing the gateway's network lose it when the gateway is replaced
+            args.append("--force-recreate")
+        console.print(f"Starting {stack_name(app)}...")
+        run_cmd(_compose(stack_file(app, stacks_dir), *args))
     console.print("[green]✓[/green] Containers are up.")

@@ -5,7 +5,7 @@
 {% if has_radarr %}
 radarr:
   movies:
-    base_url: http://radarr:7878
+    base_url: http://{{ radarr_host }}:7878
     api_key: !secret radarr_api_key
     delete_old_custom_formats: true
 
@@ -32,7 +32,7 @@ radarr:
 {% if has_sonarr %}
 sonarr:
   series:
-    base_url: http://sonarr:8989
+    base_url: http://{{ sonarr_host }}:8989
     api_key: !secret sonarr_api_key
     delete_old_custom_formats: true
 

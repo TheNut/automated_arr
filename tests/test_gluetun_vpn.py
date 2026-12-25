@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import stat
 from pathlib import Path
 from typing import Any
 
@@ -19,10 +18,13 @@ from arr_installer.docker.vpn import (
     build_gluetun_secret_env,
     fetch_nordvpn_wireguard_key,
     parse_wireguard_conf,
-    write_gluetun_env_file,
 )
 from arr_installer.models import RuntimeSecrets, StackState, VpnConfig
 from arr_installer.state import diff_states, load_state, save_state
+
+
+def _service(state: StackState, app: str) -> dict[str, Any]:
+    return next(iter(yaml.safe_load(render_compose_yaml(state, app))["services"].values()))
 
 
 def test_compose_protonvpn_wireguard_with_port_forwarding() -> None:
@@ -37,15 +39,10 @@ def test_compose_protonvpn_wireguard_with_port_forwarding() -> None:
             routed_apps=["qbittorrent"],
         ),
     )
-    rendered = render_compose_yaml(state)
-    doc = yaml.safe_load(rendered)
-    services = doc["services"]
-
-    assert "gluetun" in services
-    gluetun = services["gluetun"]
+    gluetun = _service(state, "gluetun")
     assert "NET_ADMIN" in gluetun["cap_add"]
     assert "/dev/net/tun:/dev/net/tun" in gluetun["devices"]
-    assert "8081:8081" in gluetun["ports"]
+    assert "8005:8005" in gluetun["ports"]
     assert "9696:9696" not in gluetun["ports"]
 
     env_list = gluetun["environment"]
@@ -56,15 +53,15 @@ def test_compose_protonvpn_wireguard_with_port_forwarding() -> None:
     assert "PORT_FORWARD_ONLY=on" in env_list
     assert any("{{PORTS}}" in item for item in env_list)
 
-    qbit = services["qbittorrent"]
-    assert qbit["network_mode"] == "service:gluetun"
-    assert qbit["depends_on"]["gluetun"]["condition"] == "service_healthy"
+    qbit = _service(state, "qbittorrent")
+    assert qbit["network_mode"] == "container:vpngateway"
+    assert "depends_on" not in qbit
     assert "ports" not in qbit
     assert "networks" not in qbit
 
     # Prowlarr not routed, keeps normal port & network
-    assert "9696:9696" in services["prowlarr"]["ports"]
-    assert "network_mode" not in services["prowlarr"]
+    assert "9696:9696" in _service(state, "prowlarr")["ports"]
+    assert "network_mode" not in _service(state, "prowlarr")
 
 
 def test_compose_nordvpn_openvpn_routing_qbit_and_prowlarr() -> None:
@@ -79,12 +76,10 @@ def test_compose_nordvpn_openvpn_routing_qbit_and_prowlarr() -> None:
             routed_apps=["qbittorrent", "prowlarr"],
         ),
     )
-    doc = yaml.safe_load(render_compose_yaml(state))
-    services = doc["services"]
-    assert set(services["gluetun"]["ports"]) == {"8081:8081", "9696:9696"}
-    assert services["qbittorrent"]["network_mode"] == "service:gluetun"
-    assert services["prowlarr"]["network_mode"] == "service:gluetun"
-    assert "ports" not in services["prowlarr"]
+    assert set(_service(state, "gluetun")["ports"]) == {"8001:8000", "8005:8005", "9696:9696"}
+    for app in ("qbittorrent", "prowlarr"):
+        assert _service(state, app)["network_mode"] == "container:vpngateway"
+        assert "ports" not in _service(state, app)
 
 
 def test_parse_wireguard_conf() -> None:
@@ -111,7 +106,7 @@ Endpoint = 198.51.100.42:51820
     assert parsed["nat_pmp_hint"] == "on"
 
 
-def test_gluetun_secrets_env_and_permissions(tmp_path: Path) -> None:
+def test_gluetun_secrets_env() -> None:
     vpn = VpnConfig(
         enabled=True,
         provider="protonvpn",
@@ -127,12 +122,6 @@ def test_gluetun_secrets_env_and_permissions(tmp_path: Path) -> None:
         "OPENVPN_USER": "proton_user+pmp",
         "OPENVPN_PASSWORD": "proton_pass",
     }
-
-    env_file = tmp_path / "sec" / ".gluetun.env"
-    write_gluetun_env_file(env, path=env_file)
-    assert env_file.exists()
-    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
-    assert "OPENVPN_USER=proton_user+pmp" in env_file.read_text(encoding="utf-8")
 
 
 def test_state_v1_backwards_compat_and_vpn_diff(tmp_path: Path) -> None:
@@ -164,7 +153,7 @@ def test_state_v1_backwards_compat_and_vpn_diff(tmp_path: Path) -> None:
     assert reloaded == new
 
 
-def test_configurators_use_gluetun_hostname_and_port_forwarding(tmp_path: Path) -> None:
+def test_configurators_use_gateway_hostname_and_port_forwarding(tmp_path: Path) -> None:
     # Write a fake forwarded port file for qBittorrent
     (tmp_path / "gluetun").mkdir(parents=True)
     (tmp_path / "gluetun" / "forwarded_port").write_text("45123\n", encoding="utf-8")
@@ -185,9 +174,10 @@ def test_configurators_use_gluetun_hostname_and_port_forwarding(tmp_path: Path) 
         return httpx.Response(200)
 
     configure_qbittorrent(
-        RuntimeSecrets(admin_username="admin", admin_password="Password123!"),
+        "admin",
+        "Password123!",
         console=Console(quiet=True),
-        config_dir=tmp_path,
+        gateway_dir=tmp_path,
         client=httpx.Client(transport=httpx.MockTransport(qbit_handler)),
         skip_wait=True,
         via_vpn=True,
@@ -198,7 +188,7 @@ def test_configurators_use_gluetun_hostname_and_port_forwarding(tmp_path: Path) 
     assert prefs_written["random_port"] is False
     assert prefs_written["listen_port"] == 45123
 
-    # Verify Radarr & Prowlarr use gluetun hostnames when routed via VPN
+    # Verify Radarr & Prowlarr use the gateway hostname when routed via VPN
     for app in ("radarr", "prowlarr"):
         d = tmp_path / app
         d.mkdir(parents=True, exist_ok=True)
@@ -251,7 +241,7 @@ def test_configurators_use_gluetun_hostname_and_port_forwarding(tmp_path: Path) 
     configure_radarr(
         sabnzbd_api_key=None,
         qbittorrent_creds=("admin", "Password123!"),
-        qbittorrent_host="gluetun",
+        qbittorrent_host="vpngateway",
         console=Console(quiet=True),
         config_dir=tmp_path,
         client=arr_client,
@@ -259,7 +249,7 @@ def test_configurators_use_gluetun_hostname_and_port_forwarding(tmp_path: Path) 
     )
     configure_prowlarr(
         arr_api_keys={"radarr": "radarr_k"},
-        prowlarr_internal_url="http://gluetun:9696",
+        prowlarr_hosts={"radarr": "vpngateway"},
         console=Console(quiet=True),
         config_dir=tmp_path,
         client=arr_client,
@@ -267,10 +257,10 @@ def test_configurators_use_gluetun_hostname_and_port_forwarding(tmp_path: Path) 
     )
 
     qbit_dc = next(b for p, b in posted if p.endswith("/downloadclient"))
-    assert any(f["name"] == "host" and f["value"] == "gluetun" for f in qbit_dc["fields"])
+    assert any(f["name"] == "host" and f["value"] == "vpngateway" for f in qbit_dc["fields"])
     prowlarr_app = next(b for p, b in posted if p.endswith("/applications"))
     assert any(
-        f["name"] == "prowlarrUrl" and f["value"] == "http://gluetun:9696"
+        f["name"] == "prowlarrUrl" and f["value"] == "http://vpngateway:9696"
         for f in prowlarr_app["fields"]
     )
 

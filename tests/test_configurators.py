@@ -14,7 +14,6 @@ from arr_installer.configurators.lidarr import configure_lidarr
 from arr_installer.configurators.prowlarr import configure_prowlarr
 from arr_installer.configurators.qbittorrent import (
     configure_qbittorrent,
-    update_qbittorrent_conf_credentials,
 )
 from arr_installer.configurators.radarr import configure_radarr
 from arr_installer.configurators.sabnzbd import configure_sabnzbd
@@ -310,7 +309,7 @@ def test_radarr_sonarr_lidarr_and_prowlarr_configurators(tmp_path: Path) -> None
         for h in host_puts
     )
 
-    # Verify both SABnzbd and qBittorrent (port 8081) were registered
+    # Verify both SABnzbd and qBittorrent (port 8005) were registered
     dc_posts = [b for m, p, b in recorded if m == "POST" and p.endswith("/downloadclient")]
     assert sum(1 for d in dc_posts if d["implementation"] == "Sabnzbd") == 3
     assert sum(1 for d in dc_posts if d["implementation"] == "QBittorrent") == 3
@@ -334,7 +333,7 @@ def test_qbittorrent_configurator() -> None:
         path = request.url.path
         body = request.content.decode()
         if path == "/api/v2/auth/login":
-            if "password=TempBootPass" in body:
+            if "password=SuperPassword123" in body:
                 return httpx.Response(200, text="Ok.")
             return httpx.Response(200, text="Fails.")
         if path == "/api/v2/app/setPreferences":
@@ -354,19 +353,16 @@ def test_qbittorrent_configurator() -> None:
         return httpx.Response(200)
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    user, pwd = configure_qbittorrent(
-        RuntimeSecrets(admin_username="testuser", admin_password="SuperPassword123"),
+    configure_qbittorrent(
+        "testuser",
+        "SuperPassword123",
         console=Console(quiet=True),
         client=client,
         skip_wait=True,
-        temp_password_override="TempBootPass",
     )
-    assert (user, pwd) == ("testuser", "SuperPassword123")
     assert prefs_written["save_path"] == "/data/torrents/complete"
     assert prefs_written["temp_path"] == "/data/torrents/incomplete"
     assert prefs_written["auto_tmm_enabled"] is True
-    assert prefs_written["web_ui_username"] == "testuser"
-    assert prefs_written["web_ui_password"] == "SuperPassword123"
     assert cats_created == {
         "movies": "/data/torrents/complete/movies",
         "tv": "/data/torrents/complete/tv",
@@ -438,24 +434,6 @@ def test_jellyfin_wizard_and_libraries(tmp_path: Path) -> None:
     )
     assert ok2 is True
     assert pw_updates == [{"NewPw": "NewPassword999!"}]
-
-
-def test_qbittorrent_conf_pbkdf2_reset() -> None:
-    sample_v5 = (
-        "[Preferences]\n"
-        "General\\Locale=en\n\n"
-        "[WebUI]\n"
-        "Address=*\n"
-        'Password_PBKDF2="@ByteArray(old:hash)"\n'
-        "Port=8081\n"
-    )
-    updated = update_qbittorrent_conf_credentials(
-        sample_v5, "testuser", "NewPass123!", salt=b"0123456789abcdef"
-    )
-    assert "Username=testuser\n" in updated
-    assert 'Password_PBKDF2="@ByteArray(' in updated
-    assert "old:hash" not in updated
-    assert "Port=8081\n" in updated
 
 
 def test_hardlink_and_atomic_move_local(tmp_path: Path) -> None:

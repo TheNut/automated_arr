@@ -1,31 +1,54 @@
-# Managed by arr-installer (https://trash-guides.info/ compliant layout)
-# Re-run `sudo ./install.sh` to modify apps, storage, or NAS mounts safely.
+# {{ registry[app].name }} — managed by arr-installer. Values come from the .env next to this file.
+# Re-running the installer rewrites this file (your edited version is kept as compose.yaml.bak-<date>).
+{% macro net(ports) %}
+{% if routed %}
+    # Traffic goes through the VPN. Ports are published on the {{ gateway }} stack, not here.
+    network_mode: container:{{ gateway }}
+{% else %}
+    ports:
+{% for p in ports %}
+      - "{{ p }}"
+{% endfor %}
+    networks:
+      - {{ network }}
+{% endif %}
+{% endmacro %}
+{% macro lsio(umask=true) %}
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+{% if umask %}
+      - UMASK=002
+{% endif %}
+{% endmacro %}
 
 services:
-{% if vpn.enabled %}
-  gluetun:
-    image: {{ registry["gluetun"].image }}
-    container_name: gluetun
+  {{ container }}:
+    image: {{ registry[app].image }}
+    container_name: {{ container }}
     restart: unless-stopped
+{% if app == "gluetun" %}
     cap_add:
       - NET_ADMIN
     devices:
       - /dev/net/tun:/dev/net/tun
-    env_file:
-      - {{ gluetun_env_file }}
     environment:
-      - TZ=${TZ}
       - VPN_SERVICE_PROVIDER={{ vpn.provider }}
       - VPN_TYPE={{ vpn.vpn_type }}
-      - FIREWALL=on
-      - FIREWALL_OUTBOUND_SUBNETS={{ vpn.outbound_subnets }}
-      - UPDATER_PERIOD=24h
+{% for var, env_name in credentials.items() %}
+      - {{ var }}=${{ "{" ~ env_name ~ "}" }}
+{% endfor %}
 {% if vpn.server_countries %}
       - SERVER_COUNTRIES={{ vpn.server_countries }}
 {% endif %}
 {% if vpn.server_regions %}
       - SERVER_REGIONS={{ vpn.server_regions }}
 {% endif %}
+      - TZ=${TZ}
+      # Allow your LAN to reach the tunneled containers (and them to reach the LAN)
+      - FIREWALL_OUTBOUND_SUBNETS={{ vpn.outbound_subnets }}
+      - UPDATER_PERIOD=24h
 {% if vpn.free_only %}
       - FREE_ONLY=on
 {% endif %}
@@ -35,8 +58,8 @@ services:
 {% if vpn.provider == "protonvpn" and not vpn.free_only %}
       - PORT_FORWARD_ONLY=on
 {% endif %}
-{% if qbit_via_vpn %}
-      - 'VPN_PORT_FORWARDING_UP_COMMAND=/bin/sh -c ''wget -O- -nv --retry-connrefused --post-data "json={\"listen_port\":{% raw %}{{PORTS}}{% endraw %},\"random_port\":false,\"upnp\":false}" http://127.0.0.1:8081/api/v2/app/setPreferences 2>/dev/null || true'''
+{% if qbit_routed %}
+      - 'VPN_PORT_FORWARDING_UP_COMMAND=/bin/sh -c ''wget -O- -nv --retry-connrefused --post-data "json={\"listen_port\":{% raw %}{{PORTS}}{% endraw %},\"random_port\":false,\"upnp\":false}" http://127.0.0.1:{{ registry["qbittorrent"].port }}/api/v2/app/setPreferences 2>/dev/null || true'''
 {% endif %}
 {% endif %}
 {% if vpn.firewall_vpn_input_ports %}
@@ -45,183 +68,73 @@ services:
 {% if vpn.provider == "custom" and vpn.vpn_type == "openvpn" %}
       - OPENVPN_CUSTOM_CONFIG=/gluetun/custom.conf
 {% endif %}
-    volumes:
-      - ${CONFIG_DIR}/gluetun:/gluetun
-{% if qbit_via_vpn or prowlarr_via_vpn %}
+{% for item in extra_env %}
+      - {{ item | tojson }}
+{% endfor %}
     ports:
-{% if qbit_via_vpn %}
-      - "8081:8081"
-{% endif %}
-{% if prowlarr_via_vpn %}
-      - "9696:9696"
-{% endif %}
-{% endif %}
+      # Web UIs of tunneled containers get published HERE, not on the app container
+      - "{{ control_port }}:8000" # gluetun control server API
+{% for item in gateway_ports %}
+      - "{{ item[0] }}" # {{ item[1] }}
+{% endfor %}
+    volumes:
+      - ./gluetun:/gluetun
     networks:
       - {{ network }}
-{% endif %}
-{% if "radarr" in apps %}
-  radarr:
-    image: {{ registry["radarr"].image }}
-    container_name: radarr
-    restart: unless-stopped
-    environment:
-      - PUID=${PUID}
-      - PGID=${PGID}
-      - TZ=${TZ}
-      - UMASK=002
-    volumes:
-      - ${CONFIG_DIR}/radarr:/config
+{% elif app in ("radarr", "sonarr", "lidarr") %}
+{{ lsio() -}}
+{{ "    volumes:" }}
+      - ${CONFIG_DIR}/{{ app }}:/config
       - ${MEDIA_ROOT}:/data
-    ports:
-      - "7878:7878"
-    networks:
-      - {{ network }}
-{% endif %}
-{% if "sonarr" in apps %}
-  sonarr:
-    image: {{ registry["sonarr"].image }}
-    container_name: sonarr
-    restart: unless-stopped
-    environment:
-      - PUID=${PUID}
-      - PGID=${PGID}
-      - TZ=${TZ}
-      - UMASK=002
-    volumes:
-      - ${CONFIG_DIR}/sonarr:/config
-      - ${MEDIA_ROOT}:/data
-    ports:
-      - "8989:8989"
-    networks:
-      - {{ network }}
-{% endif %}
-{% if "lidarr" in apps %}
-  lidarr:
-    image: {{ registry["lidarr"].image }}
-    container_name: lidarr
-    restart: unless-stopped
-    environment:
-      - PUID=${PUID}
-      - PGID=${PGID}
-      - TZ=${TZ}
-      - UMASK=002
-    volumes:
-      - ${CONFIG_DIR}/lidarr:/config
-      - ${MEDIA_ROOT}:/data
-    ports:
-      - "8686:8686"
-    networks:
-      - {{ network }}
-{% endif %}
-{% if "prowlarr" in apps %}
-  prowlarr:
-    image: {{ registry["prowlarr"].image }}
-    container_name: prowlarr
-    restart: unless-stopped
-    environment:
-      - PUID=${PUID}
-      - PGID=${PGID}
-      - TZ=${TZ}
-      - UMASK=002
-    volumes:
+{{ net([port_map]) -}}
+{% elif app == "prowlarr" %}
+{{ lsio() -}}
+{{ "    volumes:" }}
       - ${CONFIG_DIR}/prowlarr:/config
-{% if prowlarr_via_vpn %}
-    network_mode: "service:gluetun"
-    depends_on:
-      gluetun:
-        condition: service_healthy
-{% else %}
-    ports:
-      - "9696:9696"
-    networks:
-      - {{ network }}
-{% endif %}
-{% endif %}
-{% if "sabnzbd" in apps %}
-  sabnzbd:
-    image: {{ registry["sabnzbd"].image }}
-    container_name: sabnzbd
-    restart: unless-stopped
-    environment:
-      - PUID=${PUID}
-      - PGID=${PGID}
-      - TZ=${TZ}
-      - UMASK=002
-    volumes:
+{{ net([port_map]) -}}
+{% elif app == "sabnzbd" %}
+{{ lsio() -}}
+{{ "    volumes:" }}
       - ${CONFIG_DIR}/sabnzbd:/config
       - ${MEDIA_ROOT}:/data
 {% if sabnzbd_local_incomplete %}
       - ${SABNZBD_INCOMPLETE_DIR}:/incomplete
 {% endif %}
-    ports:
-      - "8080:8080"
-    networks:
-      - {{ network }}
-{% endif %}
-{% if "qbittorrent" in apps %}
-  qbittorrent:
-    image: {{ registry["qbittorrent"].image }}
-    container_name: qbittorrent
-    restart: unless-stopped
-    environment:
-      - PUID=${PUID}
-      - PGID=${PGID}
-      - TZ=${TZ}
-      - UMASK=002
-      - WEBUI_PORT=8081
+{{ net([port_map]) -}}
+{% elif app == "qbittorrent" %}
+{{ lsio() -}}
+{{ "      - WEBUI_PORT=" ~ registry[app].port }}
+{% if not routed %}
       - TORRENTING_PORT=6881
+{% endif %}
+      - QBT_USER=${QBT_USER}
+      - QBT_PASS=${QBT_PASS}
+    configs:
+      - source: qbt-init
+        target: /custom-cont-init.d/10-webui-auth.sh
+        mode: 0755
     volumes:
-      - ${CONFIG_DIR}/qbittorrent:/config
+      - ./qbittorrent/config:/config
       - ${MEDIA_ROOT}:/data
-{% if qbit_via_vpn %}
-    # Routed through Gluetun VPN kill-switch (WebUI :8081 published on gluetun; host :6881 closed)
-    network_mode: "service:gluetun"
-    depends_on:
-      gluetun:
-        condition: service_healthy
-{% else %}
-    ports:
-      - "8081:8081"
-      - "6881:6881"
-      - "6881:6881/udp"
-    networks:
-      - {{ network }}
-{% endif %}
-{% endif %}
-{% if "jellyfin" in apps %}
-  jellyfin:
-    image: {{ registry["jellyfin"].image }}
-    container_name: jellyfin
-    restart: unless-stopped
-    environment:
-      - PUID=${PUID}
-      - PGID=${PGID}
-      - TZ=${TZ}
-    volumes:
+{{ net([port_map, "6881:6881", "6881:6881/udp"]) -}}
+{% elif app == "jellyfin" %}
+{{ lsio(false) -}}
+{{ "    volumes:" }}
       - ${CONFIG_DIR}/jellyfin:/config
       - ${MEDIA_ROOT}/media:/data/media{{ ":ro" if jellyfin_media_readonly else "" }}
-    ports:
-      - "8096:8096"
-{% if jellyfin_hw_transcoding and dri_groups %}
+{% if jellyfin_hw_transcoding %}
     devices:
       - /dev/dri:/dev/dri
+{% if dri_groups %}
     group_add:
 {% for gid in dri_groups %}
       - "{{ gid }}"
 {% endfor %}
-{% elif jellyfin_hw_transcoding %}
-    devices:
-      - /dev/dri:/dev/dri
 {% endif %}
-    networks:
-      - {{ network }}
 {% endif %}
-{% if "recyclarr" in apps and ("radarr" in apps or "sonarr" in apps) %}
-  recyclarr:
-    image: {{ registry["recyclarr"].image }}
-    container_name: recyclarr
+{{ net([port_map]) -}}
+{% elif app == "recyclarr" %}
     user: "${PUID}:${PGID}"
-    restart: unless-stopped
     environment:
       - TZ=${TZ}
       - CRON_SCHEDULE=@daily
@@ -229,85 +142,80 @@ services:
       - ${CONFIG_DIR}/recyclarr:/config
     networks:
       - {{ network }}
-{% endif %}
-{% if "bazarr" in apps %}
-  bazarr:
-    image: {{ registry["bazarr"].image }}
-    container_name: bazarr
-    restart: unless-stopped
-    environment:
-      - PUID=${PUID}
-      - PGID=${PGID}
-      - TZ=${TZ}
-    volumes:
+{% elif app == "bazarr" %}
+{{ lsio(false) -}}
+{{ "    volumes:" }}
       - ${CONFIG_DIR}/bazarr:/config
       - ${MEDIA_ROOT}/media:/data/media
-    ports:
-      - "6767:6767"
-    networks:
-      - {{ network }}
-{% endif %}
-{% if "seerr" in apps %}
-  seerr:
-    image: {{ registry["seerr"].image }}
-    container_name: seerr
+{{ net([port_map]) -}}
+{% elif app == "seerr" %}
     init: true
     user: "${PUID}:${PGID}"
-    restart: unless-stopped
     environment:
       - TZ=${TZ}
       - LOG_LEVEL=info
       - PORT=5055
     volumes:
       - ${CONFIG_DIR}/seerr:/app/config
-    ports:
-      - "5055:5055"
-    networks:
-      - {{ network }}
-{% endif %}
-{% if "flaresolverr" in apps %}
-  flaresolverr:
-    image: {{ registry["flaresolverr"].image }}
-    container_name: flaresolverr
-    restart: unless-stopped
+{{ net([port_map]) -}}
+{% elif app == "flaresolverr" %}
     environment:
       - TZ=${TZ}
       - LOG_LEVEL=info
-    ports:
-      - "8191:8191"
-    networks:
-      - {{ network }}
-{% endif %}
-{% if "homepage" in apps %}
-  homepage:
-    image: {{ registry["homepage"].image }}
-    container_name: homepage
-    restart: unless-stopped
+{{ net([port_map]) -}}
+{% elif app == "homepage" %}
 {% if docker_gid %}
     user: "${PUID}:${PGID}"
     group_add:
       - "{{ docker_gid }}"
     environment:
-      - TZ=${TZ}
-      - HOMEPAGE_ALLOWED_HOSTS=*
 {% else %}
     environment:
       - PUID=${PUID}
       - PGID=${PGID}
+{% endif %}
       - TZ=${TZ}
       - HOMEPAGE_ALLOWED_HOSTS=*
-{% endif %}
     volumes:
       - ${CONFIG_DIR}/homepage:/app/config
       - ${MEDIA_ROOT}:/data:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
-    ports:
-      - "3000:3000"
-    networks:
-      - {{ network }}
+{{ net([port_map]) -}}
+{% endif %}
+{% if app == "qbittorrent" %}
+
+configs:
+  qbt-init:
+    # Sets the Web UI login from QBT_USER / QBT_PASS in .env each time the container starts
+    content: |
+      #!/bin/bash
+      CONF=/config/qBittorrent/qBittorrent.conf
+      mkdir -p /config/qBittorrent
+      [ -f "$$CONF" ] || printf '[Preferences]\n' > "$$CONF"
+      grep -q '^\[Preferences\]' "$$CONF" || printf '\n[Preferences]\n' >> "$$CONF"
+
+      HASH=$$(python3 -c "
+      import os,hashlib,base64
+      pw=os.environ['QBT_PASS'].encode()
+      salt=os.urandom(16)
+      dk=hashlib.pbkdf2_hmac('sha512',pw,salt,100000)
+      print(base64.b64encode(salt).decode()+':'+base64.b64encode(dk).decode())
+      ")
+
+      sed -i '/^WebUI\\Username=/d;/^WebUI\\Password_PBKDF2=/d' "$$CONF"
+      awk -v u="$$QBT_USER" -v h="@ByteArray($$HASH)" '
+        {print}
+        /^\[Preferences\]/ {
+          print "WebUI\\Username=" u
+          print "WebUI\\Password_PBKDF2=\"" h "\""
+        }' "$$CONF" > "$$CONF.tmp" && mv "$$CONF.tmp" "$$CONF"
+      chown abc:abc "$$CONF"
 {% endif %}
 
+{% if routed %}
+networks: {}
+{% else %}
 networks:
   {{ network }}:
-    name: {{ network }}
-    driver: bridge
+    external: true
+{% endif %}

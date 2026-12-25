@@ -79,13 +79,13 @@ APP_REGISTRY: dict[str, AppDefinition] = {
     "qbittorrent": AppDefinition(
         id="qbittorrent",
         name="qBittorrent",
-        description="Torrent download client (port 8081 — runs alongside SABnzbd)",
+        description="Torrent download client (port 8005 — runs alongside SABnzbd)",
         image="lscr.io/linuxserver/qbittorrent:latest",
-        port=8081,
+        port=8005,
         default_selected=False,
         category="downloader",
         health_path="/",
-        internal_url="http://qbittorrent:8081",
+        internal_url="http://qbittorrent:8005",
     ),
     "jellyfin": AppDefinition(
         id="jellyfin",
@@ -165,5 +165,17 @@ APP_REGISTRY: dict[str, AppDefinition] = {
         internal_url="",
     ),
 }
+
+# Apps that can use the VPN gateway. Jellyfin, Seerr, Homepage and Recyclarr stay on the normal network.
+VPN_ROUTABLE_APPS: list[str] = [
+    "qbittorrent",
+    "prowlarr",
+    "flaresolverr",
+    "sabnzbd",
+    "radarr",
+    "sonarr",
+    "lidarr",
+    "bazarr",
+]
 
 APP_ORDER: list[str] = [k for k, v in APP_REGISTRY.items() if v.category != "vpn"]

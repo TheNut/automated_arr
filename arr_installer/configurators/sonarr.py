@@ -21,6 +21,7 @@ def configure_sonarr(
     sabnzbd_api_key: str | None,
     qbittorrent_creds: tuple[str, str] | None = None,
     qbittorrent_host: str = "qbittorrent",
+    sabnzbd_host: str = "sabnzbd",
     admin_creds: tuple[str, str] | None = None,
     console: Console,
     config_dir: Path = CONFIG_DIR,
@@ -54,6 +55,7 @@ def configure_sonarr(
         if sabnzbd_api_key:
             api.ensure_sabnzbd_client(
                 sabnzbd_api_key,
+                host=sabnzbd_host,
                 category_field="tvCategory",
                 category_value="tv",
             )

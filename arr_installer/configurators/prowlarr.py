@@ -17,11 +17,11 @@ from arr_installer.configurators.base import (
 from arr_installer.constants import CONFIG_DIR
 from arr_installer.models import IndexerSpec
 
-_PROWLARR_APP_SPECS: dict[str, tuple[str, str, str]] = {
-    # app_id -> (implementation_name, display_name, internal_url)
-    "radarr": ("Radarr", "Radarr", "http://radarr:7878"),
-    "sonarr": ("Sonarr", "Sonarr", "http://sonarr:8989"),
-    "lidarr": ("Lidarr", "Lidarr", "http://lidarr:8686"),
+_PROWLARR_APP_SPECS: dict[str, tuple[str, str, int]] = {
+    # app_id -> (implementation_name, display_name, port)
+    "radarr": ("Radarr", "Radarr", 7878),
+    "sonarr": ("Sonarr", "Sonarr", 8989),
+    "lidarr": ("Lidarr", "Lidarr", 8686),
 }
 
 
@@ -216,7 +216,8 @@ def configure_prowlarr(
     removed_apps: list[str] | None = None,
     admin_creds: tuple[str, str] | None = None,
     indexers: list[IndexerSpec] | None = None,
-    prowlarr_internal_url: str = "http://prowlarr:9696",
+    app_hosts: dict[str, str] | None = None,
+    prowlarr_hosts: dict[str, str] | None = None,
     flaresolverr_url: str | None = None,
     console: Console,
     config_dir: Path = CONFIG_DIR,
@@ -224,7 +225,10 @@ def configure_prowlarr(
     client: httpx.Client | None = None,
     skip_wait: bool = False,
 ) -> str:
-    """Sync enabled *arr applications into Prowlarr (and remove disabled ones)."""
+    """Sync enabled *arr applications into Prowlarr (and remove disabled ones).
+
+    `app_hosts` is how Prowlarr reaches each app; `prowlarr_hosts` is how each app reaches Prowlarr.
+    """
     xml_path = config_dir / "prowlarr" / "config.xml"
     if not skip_wait:
         wait_for_file(xml_path, timeout=90.0)
@@ -252,7 +256,9 @@ def configure_prowlarr(
         for app_id, app_key in arr_api_keys.items():
             if app_id not in _PROWLARR_APP_SPECS or not app_key:
                 continue
-            impl_name, display_name, internal_url = _PROWLARR_APP_SPECS[app_id]
+            impl_name, display_name, port = _PROWLARR_APP_SPECS[app_id]
+            app_url = f"http://{(app_hosts or {}).get(app_id, app_id)}:{port}"
+            prowlarr_url = f"http://{(prowlarr_hosts or {}).get(app_id, 'prowlarr')}:9696"
             existing = next(
                 (a for a in existing_apps if a.get("implementation") == impl_name),
                 None,
@@ -277,8 +283,8 @@ def configure_prowlarr(
             payload["syncLevel"] = "fullSync"
 
             overrides = {
-                "prowlarrUrl": prowlarr_internal_url,
-                "baseUrl": internal_url,
+                "prowlarrUrl": prowlarr_url,
+                "baseUrl": app_url,
                 "apiKey": app_key,
             }
             new_fields = []

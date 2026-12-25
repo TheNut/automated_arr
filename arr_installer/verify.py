@@ -12,6 +12,7 @@ import httpx
 from rich.console import Console
 from rich.table import Table
 
+from arr_installer.constants import VPN_CONTAINER
 from arr_installer.docker.registry import APP_REGISTRY
 from arr_installer.docker.vpn import read_gluetun_forwarded_port
 from arr_installer.models import StackState
@@ -115,7 +116,7 @@ def check_vpn_tunnel(state: StackState) -> VpnVerification:
             "inspect",
             "--format",
             "{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}",
-            "gluetun",
+            VPN_CONTAINER,
         ],
         check=False,
         capture=True,
@@ -133,7 +134,7 @@ def check_vpn_tunnel(state: StackState) -> VpnVerification:
                 ["docker", "exec", routed_app, "curl", "-fsS", "--max-time", "10", "https://ipinfo.io/json"]
             )
     probe_cmds.append(
-        ["docker", "exec", "gluetun", "wget", "-qO-", "-T", "10", "https://ipinfo.io/json"]
+        ["docker", "exec", VPN_CONTAINER, "wget", "-qO-", "-T", "10", "https://ipinfo.io/json"]
     )
     for cmd in probe_cmds:
         res = run_cmd(cmd, check=False, capture=True, timeout=15)
@@ -160,7 +161,7 @@ def check_vpn_tunnel(state: StackState) -> VpnVerification:
             healthy=healthy,
             tunnel_verified=False,
             forwarded_port=forwarded_port,
-            note="Could not query public IP from inside Gluetun/routed container (check `docker logs gluetun`).",
+            note="Could not query public IP from inside the VPN gateway (check `docker logs vpngateway`).",
         )
 
     if host_ip and vpn_ip == host_ip:
@@ -289,12 +290,12 @@ def run_verification(
     if "qbittorrent" in state.apps:
         if state.vpn.routes_app("qbittorrent"):
             console.print(
-                f"  • qBittorrent is running on [cyan]http://{primary_ip}:8081[/cyan] "
-                "behind the [bold]Gluetun VPN kill-switch[/bold] (verify torrent IP anytime at https://ipleak.net)."
+                f"  • qBittorrent is running on [cyan]http://{primary_ip}:8005[/cyan] "
+                "behind the [bold]VPN gateway[/bold] (verify torrent IP anytime at https://ipleak.net)."
             )
         else:
             console.print(
-                f"  • qBittorrent is running on [cyan]http://{primary_ip}:8081[/cyan] "
+                f"  • qBittorrent is running on [cyan]http://{primary_ip}:8005[/cyan] "
                 "(separate from SABnzbd :8080; Auto TMM & hardlinks ready)."
             )
     if "homepage" in state.apps:

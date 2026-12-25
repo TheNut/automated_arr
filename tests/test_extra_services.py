@@ -33,8 +33,9 @@ def test_compose_includes_extra_services() -> None:
         ],
         docker_gid=983,
     )
-    doc = yaml.safe_load(render_compose_yaml(state))
-    services = doc["services"]
+    services = {
+        app: yaml.safe_load(render_compose_yaml(state, app))["services"][app] for app in state.apps
+    }
 
     assert "6767:6767" in services["bazarr"]["ports"]
     assert "${MEDIA_ROOT}/media:/data/media" in services["bazarr"]["volumes"]
@@ -195,9 +196,9 @@ def test_homepage_configurator_generates_wired_dashboard(tmp_path: Path) -> None
     assert flat["Jellyfin"]["widget"]["version"] == 2
     assert flat["Seerr"]["widget"]["key"] == "seerr_live_key"
     assert flat["Seerr"]["widget"]["type"] == "seerr"
-    # qBittorrent routed through Gluetun uses gluetun:8081 internally
-    assert flat["qBittorrent"]["widget"]["url"] == "http://gluetun:8081"
-    assert "Gluetun VPN" in flat
+    # qBittorrent routed through Gluetun uses vpngateway:8005 internally
+    assert flat["qBittorrent"]["widget"]["url"] == "http://vpngateway:8005"
+    assert "VPN Gateway" in flat
     assert "FlareSolverr" in flat
 
 

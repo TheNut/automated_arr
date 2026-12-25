@@ -5,8 +5,14 @@ from pathlib import Path
 STACK_DIR = Path("/opt/arr-stack")
 CONFIG_DIR = STACK_DIR / "config"
 STATE_FILE = STACK_DIR / "state.json"
-COMPOSE_FILE = STACK_DIR / "docker-compose.yml"
-ENV_FILE = STACK_DIR / ".env"
+# Single combined stack written by installer versions before 2.2 (shut down on upgrade)
+LEGACY_COMPOSE_FILE = STACK_DIR / "docker-compose.yml"
+
+# One Dockge-compatible folder per app: <STACKS_DIR>/<name>/{compose.yaml,.env}
+STACKS_DIR = Path("/opt/stacks")
+VPN_CONTAINER = "vpngateway"
+VPN_CONTROL_PORT = 8001  # host port for Gluetun's control server (container port 8000)
+GATEWAY_DIR = STACKS_DIR / VPN_CONTAINER
 DEFAULT_LOCAL_INCOMPLETE_DIR = STACK_DIR / "incomplete"
 DEFAULT_LOCAL_MEDIA_DIR = Path("/srv/media")
 DEFAULT_NAS_MOUNT_POINT = Path("/mnt/media")
@@ -14,7 +20,7 @@ DEFAULT_NAS_MOUNT_POINT = Path("/mnt/media")
 SMB_CREDENTIALS_DIR = Path("/etc/arr-stack")
 SMB_CREDENTIALS_FILE = SMB_CREDENTIALS_DIR / ".smbcredentials"
 JELLYFIN_API_KEY_FILE = SMB_CREDENTIALS_DIR / ".jellyfin_apikey"
-GLUETUN_ENV_FILE = SMB_CREDENTIALS_DIR / ".gluetun.env"
+LEGACY_GLUETUN_ENV_FILE = SMB_CREDENTIALS_DIR / ".gluetun.env"
 
 FSTAB_PATH = Path("/etc/fstab")
 FSTAB_BEGIN_MARKER = "# BEGIN ARR-STACK MANAGED MOUNT"

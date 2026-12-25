@@ -7,7 +7,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from arr_installer.constants import CONFIG_DIR, STACK_DIR, TRASH_SUBDIRS
+from arr_installer.constants import CONFIG_DIR, STACK_DIR, STACKS_DIR, TRASH_SUBDIRS
 from arr_installer.models import MigrationAction, StackState
 from arr_installer.system.ubuntu import run_cmd
 
@@ -48,11 +48,13 @@ def ensure_trash_directories(
     STACK_DIR.mkdir(parents=True, exist_ok=True)
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     _safe_chown(CONFIG_DIR, state.puid, state.pgid)
-    app_config_dirs = list(state.apps)
-    if state.vpn.enabled and "gluetun" not in app_config_dirs:
-        app_config_dirs.append("gluetun")
-    for app in app_config_dirs:
-        app_cfg = CONFIG_DIR / app
+    # qBittorrent keeps its settings inside its own stack folder
+    for app in state.apps:
+        app_cfg = (
+            STACKS_DIR / "qbittorrent" / "qbittorrent" / "config"
+            if app == "qbittorrent"
+            else CONFIG_DIR / app
+        )
         app_cfg.mkdir(parents=True, exist_ok=True)
         _safe_chown(app_cfg, state.puid, state.pgid)
         _safe_chmod(app_cfg, 0o775)

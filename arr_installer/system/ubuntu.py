@@ -31,6 +31,7 @@ class SystemInfo:
     primary_ip: str
     hostname: str
     docker_gid: int | None = None
+    lan_subnet: str = ""
 
 
 def run_cmd(
@@ -76,6 +77,20 @@ def lan_subnet_for_ip(ip: str) -> str:
     except ValueError:
         pass
     return "192.168.0.0/16"
+
+
+def detect_lan_subnet(ip: str) -> str:
+    """Return the real LAN subnet of `ip` from its interface (falls back to a /24)."""
+    try:
+        res = run_cmd(["ip", "-o", "-4", "addr", "show"], check=False, capture=True, timeout=5)
+        for token in res.stdout.split():
+            if token.startswith(f"{ip}/"):
+                network = ipaddress.ip_interface(token).network
+                if network.prefixlen < 32:
+                    return str(network)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return lan_subnet_for_ip(ip)
 
 
 def _detect_primary_ip() -> str:
@@ -141,6 +156,7 @@ def detect_system_info() -> SystemInfo:
     render_gid = _get_group_gid("render") if has_dri else None
     video_gid = _get_group_gid("video") if has_dri else None
 
+    primary_ip = _detect_primary_ip()
     return SystemInfo(
         os_pretty_name=os_rel.get("PRETTY_NAME", "Ubuntu Server"),
         codename=os_rel.get("VERSION_CODENAME", "resolute"),
@@ -151,7 +167,8 @@ def detect_system_info() -> SystemInfo:
         has_dri=has_dri,
         render_gid=render_gid,
         video_gid=video_gid,
-        primary_ip=_detect_primary_ip(),
+        primary_ip=primary_ip,
+        lan_subnet=detect_lan_subnet(primary_ip),
         hostname=socket.gethostname(),
         docker_gid=get_docker_gid(),
     )

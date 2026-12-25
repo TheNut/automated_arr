@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,16 +17,20 @@ from arr_installer.constants import (
     DEFAULT_LOCAL_INCOMPLETE_DIR,
     DEFAULT_LOCAL_MEDIA_DIR,
     DEFAULT_NAS_MOUNT_POINT,
-    GLUETUN_ENV_FILE,
+    GATEWAY_DIR,
     RECYCLARR_PRESETS,
 )
-from arr_installer.docker.registry import APP_ORDER, APP_REGISTRY
+from arr_installer.docker.compose import read_qbittorrent_login
+from arr_installer.docker.registry import APP_ORDER, APP_REGISTRY, VPN_ROUTABLE_APPS
 from arr_installer.docker.vpn import (
     VPN_PROVIDER_ORDER,
     VPN_PROVIDERS,
     fetch_nordvpn_wireguard_key,
-    get_provider_spec,
+    import_gateway_config,
+    missing_credentials,
     parse_wireguard_conf,
+    pia_region_lacks_port_forwarding,
+    read_gateway_env,
 )
 from arr_installer.models import (
     IndexerSpec,
@@ -45,7 +50,7 @@ from arr_installer.system.nas import (
     discover_smb_shares,
 )
 from arr_installer.system.storage import directory_has_files
-from arr_installer.system.ubuntu import SystemInfo, lan_subnet_for_ip
+from arr_installer.system.ubuntu import SystemInfo
 
 # Render unmistakable [✓] / [ ] ticks instead of ● / ○ dots
 _q_common.INDICATOR_SELECTED = "[✓]"
@@ -104,7 +109,8 @@ def _ask(question: questionary.Question):
 
 def _prompt_vpn_mode(existing: StackState | None) -> bool:
     """Ask upfront whether to deploy standard stack or Gluetun VPN-protected stack."""
-    default_mode = "vpn" if (existing and existing.vpn.enabled) else "standard"
+    has_vpn = existing.vpn.enabled if existing else import_gateway_config() is not None
+    default_mode = "vpn" if has_vpn else "standard"
     mode = _ask(
         questionary.select(
             "Choose your installation mode:",
@@ -114,7 +120,7 @@ def _prompt_vpn_mode(existing: StackState | None) -> bool:
                     value="standard",
                 ),
                 Choice(
-                    "VPN-Protected *arr Stack with Gluetun kill-switch (routes torrents through VPN)",
+                    "VPN-Protected *arr Stack with Gluetun kill-switch (routes the apps you pick through a VPN)",
                     value="vpn",
                 ),
             ],
@@ -157,6 +163,15 @@ def _prompt_apps(existing: StackState | None, *, vpn_enabled: bool = False) -> l
         print("Please select at least one program.")
 
 
+def _validate_subnets(value: str) -> bool | str:
+    try:
+        for part in value.split(","):
+            ipaddress.ip_network(part.strip())
+    except ValueError:
+        return "Enter a subnet such as 192.168.1.0/24 (separate several with commas)"
+    return True
+
+
 def _prompt_vpn_config(
     existing: StackState | None,
     apps: list[str],
@@ -165,46 +180,41 @@ def _prompt_vpn_config(
     console: Console,
 ) -> VpnConfig:
     """Collect Gluetun VPN provider, protocol, routing, and credentials."""
-    prev = existing.vpn if existing else VpnConfig()
+    imported = None if (existing and existing.vpn.enabled) else import_gateway_config()
+    prev = imported or (existing.vpn if existing else VpnConfig())
+    if imported:
+        console.print(f"[green]✓[/green] Found your existing VPN gateway in {GATEWAY_DIR}; using its settings as defaults.")
 
     console.print(
         Panel.fit(
             "[bold cyan]Gluetun VPN Kill-Switch Configuration[/bold cyan]\n"
-            "Routed apps share Gluetun's network namespace — if the VPN tunnel drops, "
+            "Routed apps share the [bold]vpngateway[/bold] container's network — if the VPN tunnel drops, "
             "all torrent traffic is blocked automatically.\n"
-            "• qBittorrent WebUI stays on [bold]:8081[/bold] (published via Gluetun); "
+            "• qBittorrent WebUI stays on [bold]:8005[/bold] (published on vpngateway); "
             "host torrent port [bold]6881[/bold] is closed so peers only connect via VPN.\n"
-            "• Radarr/Sonarr/Lidarr are automatically pointed to [bold]gluetun:8081[/bold].",
+            "• Each app is given the right address for the others automatically.",
             border_style="cyan",
         )
     )
 
     # Which apps to route through Gluetun
-    routable = [a for a in ("qbittorrent", "prowlarr") if a in apps]
-    if len(routable) == 2:
-        default_route = "both" if ("prowlarr" in prev.routed_apps) else "qbittorrent"
-        route_choice = _ask(
-            questionary.select(
-                "Which apps should route their traffic through the Gluetun VPN tunnel?",
+    routable = [a for a in VPN_ROUTABLE_APPS if a in apps]
+    routed_apps: list[str] = []
+    if routable:
+        routed_apps = _ask(
+            questionary.checkbox(
+                "Which apps should go through the VPN? (qBittorrent is the one that needs it)",
                 choices=[
-                    Choice(
-                        "qBittorrent only (Recommended — fastest & standard TRaSH setup)",
-                        value="qbittorrent",
-                    ),
-                    Choice(
-                        "qBittorrent + Prowlarr (also hides indexer lookups / bypasses ISP blocks)",
-                        value="both",
-                    ),
+                    Choice(title=APP_REGISTRY[a].name, value=a, checked=a in prev.routed_apps)
+                    for a in routable
                 ],
-                default=default_route,
+                instruction="(SPACE to tick [✓] / untick [ ], ENTER to confirm)",
                 style=_STYLE,
             )
         )
-        routed_apps = ["qbittorrent", "prowlarr"] if route_choice == "both" else ["qbittorrent"]
-    elif routable:
-        routed_apps = list(routable)
-    else:
-        routed_apps = []
+    if "prowlarr" in routed_apps and "flaresolverr" in apps and "flaresolverr" not in routed_apps:
+        routed_apps.append("flaresolverr")
+        console.print("[dim]FlareSolverr will use the VPN too, so it shares Prowlarr's IP address.[/dim]")
 
     # Provider selection
     prev_spec_id = prev.provider
@@ -267,15 +277,6 @@ def _prompt_vpn_config(
         )
         free_only = tier == "free"
 
-    if spec.supports_port_forwarding and vpn_type in spec.port_forwarding_protocols and not free_only:
-        port_forwarding = _ask(
-            questionary.confirm(
-                "Enable Gluetun native VPN Port Forwarding (auto-updates qBittorrent listen port)?",
-                default=prev.port_forwarding if existing and prev.enabled else True,
-                style=_STYLE,
-            )
-        )
-
     if spec.supports_static_input_port:
         firewall_vpn_input_ports = _ask(
             questionary.text(
@@ -290,22 +291,23 @@ def _prompt_vpn_config(
             )
         ).strip()
 
-    # Check if we can reuse existing root-only Gluetun credentials on re-run
+    # Offer to keep credentials already saved in the gateway's .env
     reuse_creds = False
-    if (
-        existing
-        and existing.vpn.enabled
-        and existing.vpn.provider == spec.gluetun_provider
-        and existing.vpn.vpn_type == vpn_type
-        and GLUETUN_ENV_FILE.exists()
-    ):
-        reuse_creds = _ask(
-            questionary.confirm(
-                f"Keep existing saved VPN credentials in {GLUETUN_ENV_FILE}?",
-                default=True,
-                style=_STYLE,
+    if prev.enabled and prev.provider == spec.gluetun_provider and prev.vpn_type == vpn_type:
+        candidate = VpnConfig(enabled=True, provider=spec.gluetun_provider, vpn_type=vpn_type)
+        missing = missing_credentials(candidate, read_gateway_env(vpn=candidate))
+        if spec.id == "custom_ovpn" and not (GATEWAY_DIR / "gluetun" / "custom.conf").exists():
+            missing.append("custom.conf")
+        if missing:
+            console.print(f"[dim]Not set yet in {GATEWAY_DIR / '.env'}: {', '.join(missing)}[/dim]")
+        else:
+            reuse_creds = _ask(
+                questionary.confirm(
+                    f"Keep the VPN credentials already saved in {GATEWAY_DIR / '.env'}?",
+                    default=True,
+                    style=_STYLE,
+                )
             )
-        )
 
     custom_ovpn_path = prev.custom_openvpn_config_path
     if not reuse_creds:
@@ -375,10 +377,33 @@ def _prompt_vpn_config(
                 )
             ).strip()
 
-    default_subnet = lan_subnet_for_ip(sys_info.primary_ip)
+    if pia_region_lacks_port_forwarding(spec.gluetun_provider, server_regions):
+        console.print("[dim]Port forwarding left off: PIA doesn't offer it on US servers.[/dim]")
+    elif spec.supports_port_forwarding and vpn_type in spec.port_forwarding_protocols and not free_only:
+        port_forwarding = _ask(
+            questionary.confirm(
+                "Enable VPN Port Forwarding (auto-updates qBittorrent listen port)?",
+                default=prev.port_forwarding if prev.enabled else True,
+                style=_STYLE,
+            )
+        )
+
+    default_subnet = sys_info.lan_subnet
     prev_subnet = prev.outbound_subnets
-    if not prev_subnet or prev_subnet == "192.168.0.0/16,10.0.0.0/8,172.16.0.0/12":
+    if (
+        not prev.enabled
+        or not prev_subnet
+        or prev_subnet == "192.168.0.0/16,10.0.0.0/8,172.16.0.0/12"
+    ):
         prev_subnet = default_subnet
+    outbound_subnets = _ask(
+        questionary.text(
+            "Your LAN subnet (devices allowed to reach the VPN-routed apps):",
+            default=prev_subnet,
+            validate=_validate_subnets,
+            style=_STYLE,
+        )
+    ).replace(" ", "")
 
     return VpnConfig(
         enabled=True,
@@ -390,7 +415,7 @@ def _prompt_vpn_config(
         free_only=free_only,
         firewall_vpn_input_ports=firewall_vpn_input_ports,
         routed_apps=routed_apps,
-        outbound_subnets=prev_subnet,
+        outbound_subnets=outbound_subnets,
         custom_openvpn_config_path=custom_ovpn_path,
     )
 
@@ -995,7 +1020,8 @@ def _prompt_unified_credentials(
     secrets: RuntimeSecrets,
 ) -> str:
     """Prompt once upfront for unified admin username & password across all apps."""
-    default_user = existing.admin_username if existing else "admin"
+    qbit_login = read_qbittorrent_login()
+    default_user = existing.admin_username if existing else (qbit_login[0] if qbit_login else "admin")
     secrets.admin_username = default_user
 
     auth_apps = {
@@ -1018,7 +1044,9 @@ def _prompt_unified_credentials(
         else selected_auth_apps
     )
 
-    if existing is not None:
+    # qBittorrent can't start without a login, so only offer to skip when one is saved
+    login_required = "qbittorrent" in apps and qbit_login is None
+    if existing is not None and not login_required:
         update_creds = _ask(
             questionary.confirm(
                 "Set or update the unified Web UI username & password for your apps?"

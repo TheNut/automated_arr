@@ -11,7 +11,7 @@ Interactive, TRaSH-Guides-compliant `*arr` stack installer, NAS share discoverer
   - **Lidarr** (`:8686`) — Music
   - **Prowlarr** (`:9696`) — Central Indexer Manager (auto-synced to Radarr, Sonarr & Lidarr)
   - **SABnzbd** (`:8080`) — Usenet Downloader
-  - **qBittorrent** (`:8081`) — Torrent Downloader (runs cleanly alongside SABnzbd with Auto TMM & TRaSH categories)
+  - **qBittorrent** (`:8005`) — Torrent Downloader (runs cleanly alongside SABnzbd with Auto TMM & TRaSH categories)
   - **Jellyfin** (`:8096`) — Media Server with automatic `/dev/dri` hardware transcoding passthrough
   - **Recyclarr** (daily cron) — Official TRaSH Guides Quality Profiles & Custom Formats sync for Radarr & Sonarr
   - **Bazarr** (`:6767`) — Automatic subtitle downloader (auto-linked to Radarr, Sonarr & unified login)
@@ -31,7 +31,7 @@ Interactive, TRaSH-Guides-compliant `*arr` stack installer, NAS share discoverer
   - Local SSD config/SQLite storage (`/opt/arr-stack/config/<app>`).
   - Jellyfin-compatible TRaSH naming schemes, `copyUsingHardlinks=true`, `downloadPropersAndRepacks=doNotPrefer`, SABnzbd TRaSH settings & categories, Prowlarr full sync, Recyclarr v8 TRaSH profiles/CFs, and Jellyfin libraries.
 - **Re-runnable & Live Storage Migration**:
-  - Re-run `sudo ./install.sh` anytime to add/remove apps or migrate storage (e.g. Local → NAS or NAS → Local). Existing settings are pre-selected from `/opt/arr-stack/state.json`, mounts and `docker-compose.yml` are updated cleanly, and an optional `rsync -aH` step copies or moves existing media while preserving hardlinks.
+  - Re-run `sudo ./install.sh` anytime to add/remove apps or migrate storage (e.g. Local → NAS or NAS → Local). Existing settings are pre-selected from `/opt/arr-stack/state.json`, mounts and each app's `compose.yaml` are updated cleanly, and an optional `rsync -aH` step copies or moves existing media while preserving hardlinks.
 
 ## Quick Start (on Ubuntu Server)
 
@@ -62,9 +62,9 @@ sudo ./install.sh
 
 ## Gluetun VPN Setup & Getting Provider Credentials
 
-When you select **VPN-Protected `*arr` Stack with Gluetun kill-switch** at the start of `sudo ./install.sh`, routed containers (qBittorrent by default, and optionally Prowlarr) share Gluetun's network namespace. If the VPN drops, Gluetun's built-in firewall blocks all traffic automatically.
+When you select **VPN-Protected `*arr` Stack with Gluetun kill-switch** at the start of `sudo ./install.sh`, routed containers (qBittorrent by default; you can tick others) share the network of a Gluetun container named `vpngateway`. If the VPN drops, Gluetun's built-in firewall blocks all traffic automatically.
 
-> **Important:** In Gluetun mode, qBittorrent's WebUI stays on `:8081` (published via Gluetun), host torrent port `6881` is closed, and Radarr/Sonarr/Lidarr are automatically configured to reach qBittorrent at `gluetun:8081`. Credentials are saved root-only (`0600`) in `/etc/arr-stack/.gluetun.env`.
+> **Important:** In Gluetun mode, qBittorrent's WebUI stays on `:8005` (published on `vpngateway`), host torrent port `6881` is closed, and Radarr/Sonarr/Lidarr are automatically configured to reach qBittorrent at `vpngateway:8005`. Credentials are saved root-only (`0600`) in `/opt/stacks/vpngateway/.env`. If you already have a `vpngateway` stack there, the wizard reads its settings and offers to keep its saved credentials.
 
 ### How to get credentials for each provider
 
@@ -108,12 +108,13 @@ At the end of installation, the Verification Dashboard automatically queries the
 
 | Path | Purpose |
 | :--- | :--- |
-| `/opt/arr-stack/docker-compose.yml` | Generated Compose stack |
-| `/opt/arr-stack/.env` | PUID/PGID, TZ, `MEDIA_ROOT`, `CONFIG_DIR` |
+| `/opt/stacks/<app>/compose.yaml` | One stack per app (its own Dockge entry) |
+| `/opt/stacks/<app>/.env` | That app's values (root-only). Holds `QBT_USER`/`QBT_PASS` for qBittorrent and the VPN login for `vpngateway` |
+| `/opt/stacks/qbittorrent/qbittorrent/config` | qBittorrent settings |
+| `/opt/stacks/vpngateway/gluetun` | Gluetun data |
 | `/opt/arr-stack/state.json` | Persisted wizard selections for re-runs & migrations |
-| `/opt/arr-stack/config/<app>` | App configs & SQLite databases (always on local SSD) |
+| `/opt/arr-stack/config/<app>` | All other app configs & SQLite databases (always on local SSD) |
 | `/etc/arr-stack/.smbcredentials` | Root-only (`0600`) SMB credentials when SMB auth is used |
-| `/etc/arr-stack/.gluetun.env` | Root-only (`0600`) Gluetun VPN private keys / credentials when VPN mode is enabled |
 | `/etc/systemd/system/docker.service.d/arr-mounts.conf` | Ensures Docker waits for NAS mount before starting containers |
 
 ## Development & Tests
@@ -126,53 +127,24 @@ python3 -m venv .venv
 
 ## Managing & Upgrading Services
 
-All containers are managed by a single Docker Compose stack at `/opt/arr-stack/docker-compose.yml`. Configs live in `/opt/arr-stack/config/<app>` and media lives in `MEDIA_ROOT`, so stopping, recreating, or upgrading containers never deletes your data or settings.
+Each app is its own Compose stack in `/opt/stacks/<app>`. In [Dockge](https://github.com/louislam/dockge), choose **Scan Stacks Folder** and each app appears as its own entry. Dockge itself is not installed by this script.
 
-> **Note on `sudo`:** In Standard mode, your user (added to the `docker` group) can run `docker compose` without `sudo`. In Gluetun VPN mode, `sudo` is required so Docker Compose can read the root-only `/etc/arr-stack/.gluetun.env` file.
-
-### Start, Stop, Restart & Logs (Whole Stack)
+From the command line:
 
 ```bash
-cd /opt/arr-stack
-
-sudo docker compose ps          # Check container status & health
-sudo docker compose stop        # Stop all containers
-sudo docker compose start       # Start stopped containers
-sudo docker compose down        # Stop & remove containers/network (keeps configs & media)
-sudo docker compose up -d       # Create & start all containers
-sudo docker compose restart     # Restart all containers
-sudo docker compose logs -f     # Follow live logs (Ctrl+C to exit)
+cd /opt/stacks/radarr
+sudo docker compose ps
+sudo docker compose restart
+sudo docker compose logs -f --tail 100
+sudo docker compose pull && sudo docker compose up -d   # Upgrade
 ```
 
-### Control a Single Service
+`sudo` is needed because each `.env` is readable by root only.
 
-Valid service names: `radarr`, `sonarr`, `lidarr`, `prowlarr`, `sabnzbd`, `qbittorrent`, `jellyfin`, `recyclarr`, `bazarr`, `seerr`, `flaresolverr`, `homepage`, `gluetun`.
-
-```bash
-cd /opt/arr-stack
-
-sudo docker compose stop radarr
-sudo docker compose start radarr
-sudo docker compose restart jellyfin
-sudo docker compose logs -f --tail 100 qbittorrent
-```
-
-### Upgrade Containers (Docker Images)
-
-```bash
-cd /opt/arr-stack
-
-# Upgrade the entire stack
-sudo docker compose pull
-sudo docker compose up -d --remove-orphans
-sudo docker image prune -f      # Optional: clean up old unused images
-
-# Or upgrade a single service (e.g. jellyfin)
-sudo docker compose pull jellyfin
-sudo docker compose up -d jellyfin
-```
-
-> **Gluetun note:** When upgrading or recreating `gluetun`, run `sudo docker compose up -d` for the stack (not `gluetun` alone) so containers sharing its network namespace (`qbittorrent`, and `prowlarr` if routed) re-attach cleanly.
+- **After recreating or upgrading `vpngateway`,** redeploy every app that goes through it with `sudo docker compose up -d --force-recreate`. Re-running the installer does this for the apps it manages.
+- **Ports of VPN-routed apps** are published in the `vpngateway` stack, not in the app's own stack.
+- **Your edits:** re-running the installer rewrites `compose.yaml`. A changed file is first saved as `compose.yaml.bak-<date>`. Your own lines in `.env`, and extra ports and variables on `vpngateway`, are kept.
+- **qBittorrent login:** change `QBT_USER` / `QBT_PASS` in its `.env` and redeploy. A password changed in the Web UI is reset at the next start. Re-run the installer too, so the other apps get the new login.
 
 ### Upgrade the Installer Script
 
