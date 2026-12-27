@@ -282,3 +282,24 @@ def test_prowlarr_auto_tags_cloudflare_indexers_and_handles_400(tmp_path: Path) 
     eztv = next(b for b in indexer_posts if b["name"] == "EZTV")
     assert eztv["tags"] == [9]
 
+
+
+def test_indexer_timeouts_do_not_stop_the_install() -> None:
+    from arr_installer.configurators.prowlarr import _upsert_indexers
+
+    calls: list[str] = []
+
+    class Api:
+        def get(self, path: str) -> list[dict[str, object]]:
+            return [{"name": "1337x", "fields": []}] if path == "indexer/schema" else []
+
+        def post(self, path: str, payload: object) -> None:
+            calls.append(path)
+            if "forceSave" in path:
+                raise httpx.ReadTimeout("slow")
+            request = httpx.Request("POST", "http://prowlarr")
+            raise httpx.HTTPStatusError("bad", request=request, response=httpx.Response(400, request=request))
+
+    spec = IndexerSpec(schema_name="1337x", display_name="1337x", protocol="torrent")
+    assert _upsert_indexers(Api(), [spec], Console(quiet=True)) == []
+    assert calls == ["indexer", "indexer?forceSave=true"]

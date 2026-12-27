@@ -418,7 +418,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    console = Console()
+    # Rich colors paths magenta by default. The classic PowerShell window maps magenta to its
+    # own background color, which makes that text invisible.
+    console = Console(highlight=False)
     try:
         sys_info = detect_system_info()
         existing = load_state()

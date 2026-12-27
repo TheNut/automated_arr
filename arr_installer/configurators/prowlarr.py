@@ -142,6 +142,11 @@ def _upsert_indexers(
                         )
                     else:
                         raise
+                except httpx.TimeoutException:
+                    console.print(
+                        f"[yellow]![/yellow] Timed out saving indexer [bold]{spec.display_name}[/bold] "
+                        "(you can add it manually in Prowlarr)."
+                    )
             else:
                 raise
         except httpx.TimeoutException:
