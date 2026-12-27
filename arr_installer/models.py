@@ -57,6 +57,25 @@ class StorageConfig:
     nas: NasConfig | None = None
     sabnzbd_incomplete_mode: IncompleteMode = "media_root"
     sabnzbd_local_incomplete_path: str = "/opt/arr-stack/incomplete"
+    # Folders relative to the media root (defaults follow the TRaSH Guides layout)
+    movies_dir: str = "media/movies"
+    tv_dir: str = "media/tv"
+    music_dir: str = "media/music"
+    downloads_dir: str = "torrents/complete"
+    # Part of the existing library can't be changed, so replacing old files would fail
+    library_readonly: bool = False
+
+    @property
+    def incomplete_dir(self) -> str:
+        """Folder for unfinished torrents."""
+        if self.downloads_dir == "torrents/complete":
+            return "torrents/incomplete"
+        return f"{self.downloads_dir}/incomplete"
+
+    @property
+    def standard_layout(self) -> bool:
+        """True if every library folder sits under `media/`, so only that needs mounting."""
+        return all(d.startswith("media/") for d in (self.movies_dir, self.tv_dir, self.music_dir))
 
     @property
     def media_root(self) -> str:
@@ -213,6 +232,11 @@ class StackState:
             sabnzbd_local_incomplete_path=storage_raw.get(
                 "sabnzbd_local_incomplete_path", "/opt/arr-stack/incomplete"
             ),
+            movies_dir=storage_raw.get("movies_dir", "media/movies"),
+            tv_dir=storage_raw.get("tv_dir", "media/tv"),
+            music_dir=storage_raw.get("music_dir", "media/music"),
+            downloads_dir=storage_raw.get("downloads_dir", "torrents/complete"),
+            library_readonly=bool(storage_raw.get("library_readonly", False)),
         )
         vpn_raw = data.get("vpn")
         if isinstance(vpn_raw, dict):

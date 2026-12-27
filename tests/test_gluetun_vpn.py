@@ -190,7 +190,7 @@ def test_configurators_use_gateway_hostname_and_port_forwarding(tmp_path: Path) 
 
     # Verify Radarr & Prowlarr use the gateway hostname when routed via VPN
     for app in ("radarr", "prowlarr"):
-        d = tmp_path / app
+        d = tmp_path / app / "config"
         d.mkdir(parents=True, exist_ok=True)
         (d / "config.xml").write_text(f"<Config><ApiKey>{app}_k</ApiKey></Config>", encoding="utf-8")
 
@@ -243,7 +243,7 @@ def test_configurators_use_gateway_hostname_and_port_forwarding(tmp_path: Path) 
         qbittorrent_creds=("admin", "Password123!"),
         qbittorrent_host="vpngateway",
         console=Console(quiet=True),
-        config_dir=tmp_path,
+        stacks_dir=tmp_path,
         client=arr_client,
         skip_wait=True,
     )
@@ -251,7 +251,7 @@ def test_configurators_use_gateway_hostname_and_port_forwarding(tmp_path: Path) 
         arr_api_keys={"radarr": "radarr_k"},
         prowlarr_hosts={"radarr": "vpngateway"},
         console=Console(quiet=True),
-        config_dir=tmp_path,
+        stacks_dir=tmp_path,
         client=arr_client,
         skip_wait=True,
     )

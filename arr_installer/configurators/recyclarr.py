@@ -7,7 +7,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from arr_installer.constants import CONFIG_DIR
+from arr_installer.constants import STACKS_DIR, app_config_dir
 from arr_installer.docker.compose import render_recyclarr_yaml, stack_file
 from arr_installer.models import StackState
 from arr_installer.system.ubuntu import run_cmd
@@ -19,7 +19,7 @@ def configure_recyclarr(
     radarr_api_key: str | None,
     sonarr_api_key: str | None,
     console: Console,
-    config_dir: Path = CONFIG_DIR,
+    stacks_dir: Path = STACKS_DIR,
     run_sync: bool = True,
 ) -> bool:
     """Generate recyclarr.yml & secrets.yml and execute immediate TRaSH sync."""
@@ -29,7 +29,7 @@ def configure_recyclarr(
         )
         return False
 
-    recyclarr_dir = config_dir / "recyclarr"
+    recyclarr_dir = app_config_dir("recyclarr", stacks_dir)
     recyclarr_dir.mkdir(parents=True, exist_ok=True)
 
     config_yaml = render_recyclarr_yaml(state)

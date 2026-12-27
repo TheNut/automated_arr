@@ -3,16 +3,26 @@
 from pathlib import Path
 
 STACK_DIR = Path("/opt/arr-stack")
-CONFIG_DIR = STACK_DIR / "config"
 STATE_FILE = STACK_DIR / "state.json"
 # Single combined stack written by installer versions before 2.2 (shut down on upgrade)
 LEGACY_COMPOSE_FILE = STACK_DIR / "docker-compose.yml"
+# App settings before 2.3 (moved into each app's stack folder on upgrade)
+LEGACY_CONFIG_DIR = STACK_DIR / "config"
 
-# One Dockge-compatible folder per app: <STACKS_DIR>/<name>/{compose.yaml,.env}
+# One Dockge-compatible folder per app: <STACKS_DIR>/<name>/{compose.yaml,.env,config}
 STACKS_DIR = Path("/opt/stacks")
 VPN_CONTAINER = "vpngateway"
 VPN_CONTROL_PORT = 8001  # host port for Gluetun's control server (container port 8000)
 GATEWAY_DIR = STACKS_DIR / VPN_CONTAINER
+
+
+def app_config_dir(app: str, stacks_dir: Path = STACKS_DIR) -> Path:
+    """Folder with an app's own settings, inside its stack folder."""
+    if app == "qbittorrent":
+        return stacks_dir / app / "qbittorrent" / "config"
+    return stacks_dir / app / "config"
+
+
 DEFAULT_LOCAL_INCOMPLETE_DIR = STACK_DIR / "incomplete"
 DEFAULT_LOCAL_MEDIA_DIR = Path("/srv/media")
 DEFAULT_NAS_MOUNT_POINT = Path("/mnt/media")
@@ -28,25 +38,10 @@ FSTAB_END_MARKER = "# END ARR-STACK MANAGED MOUNT"
 
 DOCKER_DROPIN_DIR = Path("/etc/systemd/system/docker.service.d")
 DOCKER_MOUNT_DROPIN = DOCKER_DROPIN_DIR / "arr-mounts.conf"
+DOCKER_WAIT_DROPIN = DOCKER_DROPIN_DIR / "arr-media-wait.conf"
+MEDIA_WAIT_SCRIPT = STACK_DIR / "wait-for-media.sh"
 
 DOCKER_NETWORK = "arr_net"
-
-# TRaSH Guides recommended sub-directories under the unified /data root
-TRASH_SUBDIRS = [
-    "usenet/incomplete",
-    "usenet/complete",
-    "usenet/complete/movies",
-    "usenet/complete/tv",
-    "usenet/complete/music",
-    "torrents/incomplete",
-    "torrents/complete",
-    "torrents/complete/movies",
-    "torrents/complete/tv",
-    "torrents/complete/music",
-    "media/movies",
-    "media/tv",
-    "media/music",
-]
 
 # TRaSH Guides Jellyfin-compatible naming schemes
 # Reference: https://trash-guides.info/Radarr/Radarr-recommended-naming-scheme/

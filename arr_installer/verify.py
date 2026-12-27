@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 import json
-import os
-import uuid
 from dataclasses import dataclass
-from pathlib import Path
 
 import httpx
 from rich.console import Console
 from rich.table import Table
 
 from arr_installer.constants import VPN_CONTAINER
+from arr_installer.docker.compose import existing_jellyfin_port, jellyfin_url
 from arr_installer.docker.registry import APP_REGISTRY
 from arr_installer.docker.vpn import read_gluetun_forwarded_port
 from arr_installer.models import StackState
 from arr_installer.system.nas import is_mount_active
+from arr_installer.system.storage import access_pairs, check_folder_access
 from arr_installer.system.ubuntu import run_cmd
 
 
@@ -48,54 +47,6 @@ class VerificationReport:
     def all_critical_ok(self) -> bool:
         vpn_ok = self.vpn is None or (self.vpn.healthy and self.vpn.tunnel_verified)
         return self.mount_ok and self.atomic_move_ok and all(self.app_health.values()) and vpn_ok
-
-
-def check_hardlink_and_atomic_move(media_root: str | Path) -> tuple[bool, bool, str | None]:
-    """Test real POSIX hardlink (`os.link`) and instant atomic move (`os.rename`) across TRaSH dirs."""
-    root = Path(media_root)
-    src_dir = root / "usenet" / "complete" / "movies"
-    dst_dir = root / "media" / "movies"
-    token = uuid.uuid4().hex[:10]
-    src_file = src_dir / f".arr_verify_{token}"
-    hardlink_dst = dst_dir / f".arr_verify_hl_{token}"
-    move_dst = dst_dir / f".arr_verify_mv_{token}"
-
-    hardlink_ok = False
-    atomic_ok = False
-    note: str | None = None
-
-    try:
-        src_dir.mkdir(parents=True, exist_ok=True)
-        dst_dir.mkdir(parents=True, exist_ok=True)
-        src_file.write_text("arr-installer hardlink & atomic move check\n", encoding="utf-8")
-        src_inode = src_file.stat().st_ino
-
-        # 1. Hardlink test
-        try:
-            os.link(src_file, hardlink_dst)
-            hardlink_ok = hardlink_dst.stat().st_ino == src_inode
-        except OSError as exc:
-            hardlink_ok = False
-            note = (
-                f"Hardlinks not supported on {media_root} ({exc.strerror or exc}). "
-                "Usenet atomic moves can still work, but torrent hardlinks require NFS or SMB server-side link support."
-            )
-        finally:
-            hardlink_dst.unlink(missing_ok=True)
-
-        # 2. Atomic move test (rename on same filesystem preserves inode)
-        try:
-            os.rename(src_file, move_dst)
-            atomic_ok = move_dst.exists() and move_dst.stat().st_ino == src_inode
-        except OSError as exc:
-            atomic_ok = False
-            note = f"Atomic move failed across {src_dir} -> {dst_dir}: {exc}"
-        finally:
-            move_dst.unlink(missing_ok=True)
-    finally:
-        src_file.unlink(missing_ok=True)
-
-    return hardlink_ok, atomic_ok, note
 
 
 def _fetch_host_public_ip(client: httpx.Client) -> str:
@@ -200,9 +151,12 @@ def run_verification(
         if not mount_ok:
             warnings.append(f"NAS mount point {state.storage.mount_point} is not mounted!")
 
-    hardlink_ok, atomic_ok, fs_note = check_hardlink_and_atomic_move(state.storage.media_root)
-    if fs_note:
-        warnings.append(fs_note)
+    hardlink_ok = atomic_ok = True
+    for source, target in access_pairs(state):
+        links, moves, error = check_folder_access(source, target, state.puid, state.pgid)
+        hardlink_ok, atomic_ok = hardlink_ok and links, atomic_ok and moves
+        if error:
+            warnings.append(error)
 
     vpn_report: VpnVerification | None = None
     if state.vpn.enabled:
@@ -210,13 +164,18 @@ def run_verification(
         if vpn_report.note:
             warnings.append(vpn_report.note)
 
+    own_jellyfin_port = existing_jellyfin_port()
+    ports = {app_id: APP_REGISTRY[app_id].port for app_id in state.apps}
+    if "jellyfin" in ports and own_jellyfin_port:
+        ports["jellyfin"] = own_jellyfin_port
+
     app_health: dict[str, bool] = {}
     with httpx.Client(timeout=5.0, follow_redirects=True) as client:
         for app_id in state.apps:
             app = APP_REGISTRY[app_id]
             if not app.port or not app.health_path:
                 continue
-            url = f"http://127.0.0.1:{app.port}{app.health_path}"
+            url = f"http://127.0.0.1:{ports[app_id]}{app.health_path}"
             try:
                 resp = client.get(url)
                 app_health[app_id] = resp.status_code < 500
@@ -235,14 +194,14 @@ def run_verification(
         state.storage.media_root,
     )
     table.add_row(
-        "Atomic Moves (Usenet)",
+        "Atomic Moves",
         "[green]PASS[/green]" if atomic_ok else "[red]FAIL[/red]",
-        "Instant rename() across /data/usenet/complete -> /data/media",
+        "Instant move from downloads to the library",
     )
     table.add_row(
         "Hardlinks (Torrents)",
         "[green]PASS[/green]" if hardlink_ok else "[yellow]WARN[/yellow]",
-        "Same inode verified" if hardlink_ok else "Disabled by NAS/SMB protocol",
+        "Same inode verified" if hardlink_ok else "Not supported between downloads and the library",
     )
     if vpn_report is not None:
         vpn_ok = vpn_report.healthy and vpn_report.tunnel_verified
@@ -268,7 +227,7 @@ def run_verification(
             table.add_row(
                 app.name,
                 "[green]ONLINE[/green]" if ok else "[red]OFFLINE[/red]",
-                f"http://{primary_ip}:{app.port}",
+                f"http://{primary_ip}:{ports[app_id]}",
             )
         else:
             table.add_row(app.name, "[green]CONFIGURED[/green]", "Daily TRaSH sync (cron)")
@@ -306,7 +265,7 @@ def run_verification(
     if "seerr" in state.apps:
         console.print(
             f"  • Open [bold]Seerr[/bold] ([cyan]http://{primary_ip}:5055[/cyan]) and sign in with Jellyfin "
-            "(server URL: [bold]http://jellyfin:8096[/bold]) to enable movie/TV requests."
+            f"(server URL: [bold]{jellyfin_url(primary_ip)}[/bold]) to enable movie/TV requests."
         )
     if "prowlarr" in state.apps:
         console.print(

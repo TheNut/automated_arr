@@ -146,6 +146,21 @@ def test_start_order_and_recreate_when_gateway_replaced(monkeypatch, tmp_path: P
     assert "other" in text
 
 
+def test_settings_move_into_stack_folders(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(compose, "run_cmd", lambda *a, **k: SimpleNamespace(returncode=0, stdout=""))
+    old, stacks = tmp_path / "old", tmp_path / "stacks"
+    for app in ("radarr", "qbittorrent", "sonarr"):
+        (old / app).mkdir(parents=True)
+        (old / app / "db").write_text(app)
+    (stacks / "sonarr" / "config").mkdir(parents=True)  # already has settings: keep both
+    compose.migrate_app_configs(
+        ["radarr", "qbittorrent", "sonarr"], QUIET, legacy_dir=old, stacks_dir=stacks
+    )
+    assert (stacks / "radarr" / "config" / "db").read_text() == "radarr"
+    assert (stacks / "qbittorrent" / "qbittorrent" / "config" / "db").read_text() == "qbittorrent"
+    assert [p.name for p in old.iterdir()] == ["sonarr"]
+
+
 def test_container_conflicts(monkeypatch, tmp_path: Path) -> None:
     owner = str(tmp_path / "radarr")
     monkeypatch.setattr(

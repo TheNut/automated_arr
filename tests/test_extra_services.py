@@ -42,7 +42,7 @@ def test_compose_includes_extra_services() -> None:
 
     assert "5055:5055" in services["seerr"]["ports"]
     assert services["seerr"]["init"] is True
-    assert "${CONFIG_DIR}/seerr:/app/config" in services["seerr"]["volumes"]
+    assert "./config:/app/config" in services["seerr"]["volumes"]
 
     assert "8191:8191" in services["flaresolverr"]["ports"]
 
@@ -55,7 +55,7 @@ def test_compose_includes_extra_services() -> None:
 
 
 def test_bazarr_configurator(tmp_path: Path) -> None:
-    cfg_dir = tmp_path / "bazarr" / "config"
+    cfg_dir = tmp_path / "bazarr" / "config" / "config"
     cfg_dir.mkdir(parents=True)
     (cfg_dir / "config.yaml").write_text(
         "auth:\n  apikey: bazarr_key_123\n  type: None\n",
@@ -74,7 +74,7 @@ def test_bazarr_configurator(tmp_path: Path) -> None:
         sonarr_api_key="son_k",
         admin_creds=("admin", "SuperPass123!"),
         console=Console(quiet=True),
-        config_dir=tmp_path,
+        stacks_dir=tmp_path,
         client=httpx.Client(transport=httpx.MockTransport(handler)),
         skip_wait=True,
     )
@@ -92,7 +92,7 @@ def test_bazarr_configurator(tmp_path: Path) -> None:
 
 
 def test_prowlarr_links_flaresolverr_proxy(tmp_path: Path) -> None:
-    p_dir = tmp_path / "prowlarr"
+    p_dir = tmp_path / "prowlarr" / "config"
     p_dir.mkdir(parents=True)
     (p_dir / "config.xml").write_text("<Config><ApiKey>p_key</ApiKey></Config>", encoding="utf-8")
 
@@ -129,7 +129,7 @@ def test_prowlarr_links_flaresolverr_proxy(tmp_path: Path) -> None:
         arr_api_keys={},
         flaresolverr_url="http://flaresolverr:8191",
         console=Console(quiet=True),
-        config_dir=tmp_path,
+        stacks_dir=tmp_path,
         client=httpx.Client(transport=httpx.MockTransport(handler)),
         skip_wait=True,
     )
@@ -146,7 +146,7 @@ def test_prowlarr_links_flaresolverr_proxy(tmp_path: Path) -> None:
 def test_homepage_configurator_generates_wired_dashboard(tmp_path: Path) -> None:
     jf_key_file = tmp_path / ".jellyfin_apikey"
     jf_key_file.write_text("jf_live_key\n", encoding="utf-8")
-    seerr_dir = tmp_path / "seerr"
+    seerr_dir = tmp_path / "seerr" / "config"
     seerr_dir.mkdir(parents=True)
     (seerr_dir / "settings.json").write_text(
         json.dumps({"public": {"initialized": True}, "main": {"apiKey": "seerr_live_key"}}),
@@ -175,7 +175,7 @@ def test_homepage_configurator_generates_wired_dashboard(tmp_path: Path) -> None
         qbittorrent_creds=("admin", "secret"),
         bazarr_api_key="bk",
         console=Console(quiet=True),
-        config_dir=tmp_path,
+        stacks_dir=tmp_path,
         jellyfin_api_key_file=jf_key_file,
     )
 
@@ -203,7 +203,7 @@ def test_homepage_configurator_generates_wired_dashboard(tmp_path: Path) -> None
 
 
 def test_prowlarr_auto_tags_cloudflare_indexers_and_handles_400(tmp_path: Path) -> None:
-    p_dir = tmp_path / "prowlarr"
+    p_dir = tmp_path / "prowlarr" / "config"
     p_dir.mkdir(parents=True)
     (p_dir / "config.xml").write_text("<Config><ApiKey>p_key</ApiKey></Config>", encoding="utf-8")
 
@@ -274,7 +274,7 @@ def test_prowlarr_auto_tags_cloudflare_indexers_and_handles_400(tmp_path: Path) 
             IndexerSpec(schema_name="BlockedSite", display_name="BlockedSite", protocol="torrent"),
         ],
         console=Console(quiet=True),
-        config_dir=tmp_path,
+        stacks_dir=tmp_path,
         client=httpx.Client(transport=httpx.MockTransport(handler)),
         skip_wait=True,
     )

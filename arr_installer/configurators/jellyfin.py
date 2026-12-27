@@ -25,21 +25,22 @@ def _auth_header(token: str | None = None) -> dict[str, str]:
     return {"Authorization": _EMBY_AUTH_BASE}
 
 
-def _desired_libraries(apps: list[str]) -> list[tuple[str, str, str]]:
+def _desired_libraries(state: StackState) -> list[tuple[str, str, str]]:
     """Return list of (LibraryName, CollectionType, ContainerPath) for enabled apps."""
+    apps, storage = state.apps, state.storage
     libs: list[tuple[str, str, str]] = []
     if "radarr" in apps:
-        libs.append(("Movies", "movies", "/data/media/movies"))
+        libs.append(("Movies", "movies", f"/data/{storage.movies_dir}"))
     if "sonarr" in apps:
-        libs.append(("TV Shows", "tvshows", "/data/media/tv"))
+        libs.append(("TV Shows", "tvshows", f"/data/{storage.tv_dir}"))
     if "lidarr" in apps:
-        libs.append(("Music", "music", "/data/media/music"))
+        libs.append(("Music", "music", f"/data/{storage.music_dir}"))
     # If Jellyfin was installed standalone without *arr apps, still add Movies & TV
     if not libs:
         libs.extend(
             [
-                ("Movies", "movies", "/data/media/movies"),
-                ("TV Shows", "tvshows", "/data/media/tv"),
+                ("Movies", "movies", f"/data/{storage.movies_dir}"),
+                ("TV Shows", "tvshows", f"/data/{storage.tv_dir}"),
             ]
         )
     return libs
@@ -252,7 +253,7 @@ def configure_jellyfin(
                 existing_paths.add(str(loc).rstrip("/"))
 
         added: list[str] = []
-        for lib_name, col_type, lib_path in _desired_libraries(state.apps):
+        for lib_name, col_type, lib_path in _desired_libraries(state):
             if lib_path.rstrip("/") in existing_paths:
                 continue
             add_resp = http.post(

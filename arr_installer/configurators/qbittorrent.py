@@ -46,6 +46,8 @@ def configure_qbittorrent(
     via_vpn: bool = False,
     vpn_port_forwarding: bool = False,
     static_listen_port: int | None = None,
+    save_path: str = "/data/torrents/complete",
+    incomplete_path: str = "/data/torrents/incomplete",
 ) -> None:
     """Configure qBittorrent per TRaSH Guides.
 
@@ -65,9 +67,9 @@ def configure_qbittorrent(
 
         # Apply TRaSH Guides recommended preferences
         prefs: dict[str, object] = {
-            "save_path": "/data/torrents/complete",
+            "save_path": save_path,
             "temp_path_enabled": True,
-            "temp_path": "/data/torrents/incomplete",
+            "temp_path": incomplete_path,
             "auto_tmm_enabled": True,
             "torrent_changed_tmm_enabled": True,
             "save_path_changed_tmm_enabled": True,
@@ -105,9 +107,9 @@ def configure_qbittorrent(
         existing_cats = cats_resp.json() if cats_resp.content else {}
 
         desired_cats = {
-            "movies": "/data/torrents/complete/movies",
-            "tv": "/data/torrents/complete/tv",
-            "music": "/data/torrents/complete/music",
+            "movies": f"{save_path}/movies",
+            "tv": f"{save_path}/tv",
+            "music": f"{save_path}/music",
         }
         for cat_name, cat_path in desired_cats.items():
             endpoint = (
@@ -124,7 +126,7 @@ def configure_qbittorrent(
 
         console.print(
             "[green]✓[/green] qBittorrent configured "
-            "(port=[cyan]8005[/cyan], save=[cyan]/data/torrents/complete[/cyan], "
+            f"(port=[cyan]8005[/cyan], save=[cyan]{save_path}[/cyan], "
             "Auto TMM=on, categories: movies/tv/music"
             + f", user={username}"
             + ")."

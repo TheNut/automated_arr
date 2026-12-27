@@ -8,17 +8,19 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
+import yaml
 from jinja2 import Environment, PackageLoader
 from rich.console import Console
 
 from arr_installer.constants import (
-    CONFIG_DIR,
     DOCKER_NETWORK,
     LEGACY_COMPOSE_FILE,
+    LEGACY_CONFIG_DIR,
     LEGACY_GLUETUN_ENV_FILE,
     STACKS_DIR,
     VPN_CONTAINER,
     VPN_CONTROL_PORT,
+    app_config_dir,
 )
 from arr_installer.docker.envfile import read_env_file, update_env_file
 from arr_installer.docker.registry import APP_REGISTRY
@@ -63,6 +65,47 @@ _MANAGED_GATEWAY_ENV = {
 }
 
 
+MANAGED_MARKER = "managed by arr-installer"
+_COMPOSE_NAMES = ("compose.yaml", "docker-compose.yaml", "docker-compose.yml", "compose.yml")
+
+
+def existing_jellyfin_port(stacks_dir: Path = STACKS_DIR) -> int | None:
+    """Host port of a Jellyfin stack the user made themselves, or None if there isn't one.
+
+    Such a stack is left alone: its library and watch history live in the user's own folders.
+    """
+    for name in _COMPOSE_NAMES:
+        path = stacks_dir / "jellyfin" / name
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        if MANAGED_MARKER in text:
+            return None
+        try:
+            services = (yaml.safe_load(text) or {}).get("services") or {}
+            entries = [e for svc in services.values() for e in (svc or {}).get("ports") or []]
+        except (yaml.YAMLError, AttributeError):
+            entries = []
+        for entry in entries:
+            if _container_port(entry) != "8096":
+                continue
+            if isinstance(entry, dict):
+                published = str(entry.get("published", ""))
+            else:
+                parts = str(entry).split("/")[0].split(":")
+                published = parts[-2] if len(parts) > 1 else ""
+            if published.isdigit():
+                return int(published)
+        return 8096
+    return None
+
+
+def jellyfin_url(primary_ip: str, stacks_dir: Path = STACKS_DIR) -> str:
+    """Address other apps should use for Jellyfin."""
+    port = existing_jellyfin_port(stacks_dir)
+    return f"http://{primary_ip}:{port}" if port else "http://jellyfin:8096"
+
+
 def stack_name(app: str) -> str:
     """Folder, Dockge entry and container name for an app."""
     return VPN_CONTAINER if app == "gluetun" else app
@@ -72,12 +115,14 @@ def stack_file(app: str, stacks_dir: Path = STACKS_DIR) -> Path:
     return stacks_dir / stack_name(app) / "compose.yaml"
 
 
-def stack_apps(state: StackState) -> list[str]:
-    """Apps that get a stack, in start order (the VPN gateway first)."""
+def stack_apps(state: StackState, stacks_dir: Path = STACKS_DIR) -> list[str]:
+    """Apps whose stack we manage, in start order (the VPN gateway first)."""
+    own_jellyfin = existing_jellyfin_port(stacks_dir) is not None
     apps = [
         app
         for app in state.apps
-        if app != "recyclarr" or "radarr" in state.apps or "sonarr" in state.apps
+        if (app != "recyclarr" or "radarr" in state.apps or "sonarr" in state.apps)
+        and not (app == "jellyfin" and own_jellyfin)
     ]
     return (["gluetun"] if state.vpn.enabled else []) + apps
 
@@ -143,6 +188,7 @@ def render_compose_yaml(
             state.storage.mode == "nas" and state.storage.sabnzbd_incomplete_mode == "local_ssd"
         ),
         jellyfin_hw_transcoding=state.jellyfin_hw_transcoding,
+        standard_layout=state.storage.standard_layout,
         jellyfin_media_readonly=state.jellyfin_media_readonly,
         dri_groups=dri_groups,
         docker_gid=state.docker_gid,
@@ -150,15 +196,12 @@ def render_compose_yaml(
     )
 
 
-def stack_env_values(
-    state: StackState, compose_text: str, *, config_dir: Path = CONFIG_DIR
-) -> dict[str, str]:
+def stack_env_values(state: StackState, compose_text: str) -> dict[str, str]:
     """Return the non-secret `.env` values that a rendered compose.yaml refers to."""
     values = {
         "PUID": str(state.puid),
         "PGID": str(state.pgid),
         "TZ": state.timezone,
-        "CONFIG_DIR": str(config_dir),
         "MEDIA_ROOT": state.storage.media_root,
         "SABNZBD_INCOMPLETE_DIR": state.storage.sabnzbd_local_incomplete_path,
     }
@@ -175,6 +218,7 @@ def render_recyclarr_yaml(state: StackState) -> str:
         radarr_host=app_host(state.vpn, "recyclarr", "radarr", ""),
         sonarr_host=app_host(state.vpn, "recyclarr", "sonarr", ""),
         preset=state.recyclarr_preset,
+        allow_upgrades=not state.storage.library_readonly,
     )
 
 
@@ -200,7 +244,7 @@ def write_stack_files(
     `vpn_secrets` maps Gluetun variables to newly entered values. Anything not supplied is
     kept from the existing `.env` files. Nothing is written if a required secret is missing.
     """
-    apps = stack_apps(state)
+    apps = stack_apps(state, stacks_dir)
     if dry_run:
         for app in apps:
             console.print(f"[dim](dry-run) Would write {stack_file(app, stacks_dir)} and .env[/dim]")
@@ -265,7 +309,7 @@ def _compose(path: Path, *args: str) -> list[str]:
 def check_container_conflicts(state: StackState, *, stacks_dir: Path = STACKS_DIR) -> None:
     """Stop early if a container we need to create already belongs to something else."""
     conflicts: list[str] = []
-    for app in stack_apps(state):
+    for app in stack_apps(state, stacks_dir):
         name = stack_name(app)
         res = run_cmd(
             ["docker", "inspect", "--type", "container", "--format", "{{json .Config.Labels}}", name],
@@ -295,13 +339,32 @@ def migrate_legacy_stack(console: Console, *, dry_run: bool = False) -> None:
         console.print("[dim](dry-run) Would stop the old stack and keep its settings.[/dim]")
         return
     run_cmd(_compose(LEGACY_COMPOSE_FILE, "down"))
-    old_config = CONFIG_DIR / "qbittorrent"
-    new_config = STACKS_DIR / "qbittorrent" / "qbittorrent" / "config"
-    if old_config.is_dir() and not new_config.exists():
-        new_config.parent.mkdir(parents=True, exist_ok=True)
-        # `cp -a` keeps file ownership, which shutil.copytree does not
-        run_cmd(["cp", "-a", str(old_config), str(new_config)])
     LEGACY_COMPOSE_FILE.rename(LEGACY_COMPOSE_FILE.with_name("docker-compose.yml.migrated"))
+
+
+def migrate_app_configs(
+    apps: list[str],
+    console: Console,
+    *,
+    legacy_dir: Path = LEGACY_CONFIG_DIR,
+    stacks_dir: Path = STACKS_DIR,
+    dry_run: bool = False,
+) -> None:
+    """Move app settings from the old shared folder into each app's stack folder."""
+    for app in apps:
+        old, new = legacy_dir / app, app_config_dir(app, stacks_dir)
+        if not old.is_dir() or new.exists():
+            continue
+        if app == "jellyfin" and existing_jellyfin_port(stacks_dir) is not None:
+            continue
+        console.print(f"Moving {app} settings: {old} → {new}")
+        if dry_run:
+            continue
+        stacks_down([app], console, stacks_dir=stacks_dir)
+        new.parent.mkdir(parents=True, exist_ok=True)
+        old.rename(new)
+    if not dry_run and legacy_dir.is_dir() and not any(legacy_dir.iterdir()):
+        legacy_dir.rmdir()
 
 
 def stacks_down(
@@ -310,6 +373,8 @@ def stacks_down(
     """Stop and remove the containers of the given apps (files and settings stay)."""
     for app in apps:
         path = stack_file(app, stacks_dir)
+        if app == "jellyfin" and existing_jellyfin_port(stacks_dir) is not None:
+            continue  # the user's own stack
         if not path.exists():
             continue
         if dry_run:
@@ -348,7 +413,7 @@ def stacks_up(
     state: StackState, console: Console, *, stacks_dir: Path = STACKS_DIR, dry_run: bool = False
 ) -> None:
     """Start every stack: the VPN gateway first, then the apps that depend on it."""
-    apps = stack_apps(state)
+    apps = stack_apps(state, stacks_dir)
     if dry_run:
         console.print(f"[dim](dry-run) Would start: {', '.join(map(stack_name, apps))}[/dim]")
         return

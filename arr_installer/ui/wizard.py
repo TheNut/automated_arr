@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from arr_installer.constants import (
     GATEWAY_DIR,
     RECYCLARR_PRESETS,
 )
-from arr_installer.docker.compose import read_qbittorrent_login
+from arr_installer.docker.compose import existing_jellyfin_port, read_qbittorrent_login
 from arr_installer.docker.registry import APP_ORDER, APP_REGISTRY, VPN_ROUTABLE_APPS
 from arr_installer.docker.vpn import (
     VPN_PROVIDER_ORDER,
@@ -747,7 +748,7 @@ def _prompt_storage(
             "Where do you want to store your media & downloads?",
             choices=[
                 Choice(
-                    "Local folder on this mini PC",
+                    "Folder on this server (including a NAS share that is already mounted)",
                     value="local",
                 ),
                 Choice(
@@ -822,6 +823,94 @@ def _prompt_storage(
     )
 
 
+_FOLDER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]*(/[A-Za-z0-9][A-Za-z0-9 ._-]*)*")
+
+
+def _validate_folder(value: str) -> bool | str:
+    if _FOLDER_RE.fullmatch(value.strip().strip("/")):
+        return True
+    return "Enter a folder inside the media folder, such as Movies or media/movies"
+
+
+def _suggest_folder(root: Path, saved: str, default: str, candidates: tuple[str, ...]) -> str:
+    """Prefer a saved choice, then a folder that already exists, then the TRaSH default."""
+    if saved != default:
+        return saved
+    return next((c for c in (default, *candidates) if (root / c).is_dir()), default)
+
+
+def _prompt_media_folders(storage: StorageConfig, apps: list[str], *, rerun: bool) -> None:
+    """Ask which folders inside the media root hold movies, TV, music and downloads."""
+    root = Path(storage.media_root)
+    questions = (
+        ("radarr", "movies_dir", "movies", ("Movies", "Movie", "movies", "movie")),
+        ("sonarr", "tv_dir", "TV series", ("TV", "Tv", "tv", "Shows", "Series")),
+        ("lidarr", "music_dir", "music", ("Music", "music")),
+        ("qbittorrent", "downloads_dir", "torrent downloads", ("downloads", "Downloads")),
+    )
+    defaults = StorageConfig()
+    library_exists = False
+    for app, attribute, label, candidates in questions:
+        if app not in apps:
+            continue
+        answer = _ask(
+            questionary.text(
+                f"Folder for {label}, inside {root}:",
+                default=_suggest_folder(
+                    root, getattr(storage, attribute), getattr(defaults, attribute), candidates
+                ),
+                validate=_validate_folder,
+                style=_STYLE,
+            )
+        )
+        folder = answer.strip().strip("/")
+        setattr(storage, attribute, folder)
+        if app != "qbittorrent" and (root / folder).is_dir():
+            library_exists = True
+
+    if library_exists or rerun:
+        storage.library_readonly = _ask(
+            questionary.confirm(
+                "Is part of your existing library read-only? "
+                "(Yes turns off quality upgrades, which have to delete the old file)",
+                default=storage.library_readonly,
+                style=_STYLE,
+            )
+        )
+
+
+def _prompt_owner_ids(
+    existing: StackState | None, storage: StorageConfig, sys_info: SystemInfo
+) -> tuple[int, int]:
+    """Ask which user and group IDs the apps should run as."""
+    if existing:
+        uid, gid = existing.puid, existing.pgid
+    else:
+        uid, gid = sys_info.default_uid, sys_info.default_gid
+        try:
+            owner = (Path(storage.media_root) / storage.downloads_dir).stat()
+            if owner.st_uid != 0:
+                uid, gid = owner.st_uid, owner.st_gid
+        except OSError:
+            pass
+
+    def valid(value: str) -> bool | str:
+        return True if value.strip().isdigit() and int(value) > 0 else "Enter a number above 0"
+
+    answers = [
+        _ask(
+            questionary.text(
+                f"{label} the apps run as (must be able to write to your media folders):",
+                default=str(default),
+                validate=valid,
+                style=_STYLE,
+            )
+        )
+        for label, default in (("User ID (PUID)", uid), ("Group ID (PGID)", gid))
+    ]
+    return int(answers[0]), int(answers[1])
+
+
 def _render_summary(
     result: WizardResult,
     sys_info: SystemInfo,
@@ -863,6 +952,18 @@ def _render_summary(
     else:
         table.add_row("Storage (Local)", state.storage.media_root)
 
+    folders = {
+        "radarr": ("Movies", state.storage.movies_dir),
+        "sonarr": ("TV", state.storage.tv_dir),
+        "lidarr": ("Music", state.storage.music_dir),
+        "qbittorrent": ("Downloads", state.storage.downloads_dir),
+    }
+    used = [f"{label}={folder}" for app, (label, folder) in folders.items() if app in state.apps]
+    if used:
+        table.add_row("Media Folders", ", ".join(used))
+    if state.storage.library_readonly:
+        table.add_row("Quality Upgrades", "Off (existing library is read-only)")
+
     if "sabnzbd" in state.apps:
         inc_desc = (
             f"Mini PC SSD ({state.storage.sabnzbd_local_incomplete_path} → /incomplete)"
@@ -877,7 +978,7 @@ def _render_summary(
             f"{diff.old_media_root} → {diff.new_media_root} (action: {result.migration_action})",
         )
 
-    table.add_row("User / Permissions", f"{state.username} (PUID={state.puid}, PGID={state.pgid}, UMASK=002)")
+    table.add_row("User / Permissions", f"PUID={state.puid}, PGID={state.pgid}, UMASK=002")
     auth_desc = (
         f"{state.admin_username} / •••••••• (applied to all selected web apps)"
         if result.secrets.admin_password
@@ -887,7 +988,10 @@ def _render_summary(
     table.add_row("Timezone", state.timezone)
     if "recyclarr" in state.apps and ("radarr" in state.apps or "sonarr" in state.apps):
         table.add_row("TRaSH Preset (Recyclarr)", RECYCLARR_PRESETS.get(state.recyclarr_preset, state.recyclarr_preset))
-    if "jellyfin" in state.apps:
+    own_jellyfin_port = existing_jellyfin_port() if "jellyfin" in state.apps else None
+    if own_jellyfin_port:
+        table.add_row("Jellyfin", f"Existing stack on port {own_jellyfin_port}, left unchanged")
+    elif "jellyfin" in state.apps:
         hw = "Enabled (/dev/dri)" if state.jellyfin_hw_transcoding and sys_info.has_dri else "Disabled"
         table.add_row("Jellyfin HW Transcoding", hw)
     if result.secrets.usenet_host:
@@ -1132,6 +1236,12 @@ def run_wizard(
 
     # 5. Storage & NAS discovery
     storage = _prompt_storage(existing, apps, secrets, console)
+    if existing:
+        for name in ("movies_dir", "tv_dir", "music_dir", "downloads_dir", "library_readonly"):
+            setattr(storage, name, getattr(existing.storage, name))
+    _prompt_media_folders(storage, apps, rerun=existing is not None)
+    puid, pgid = _prompt_owner_ids(existing, storage, sys_info)
+    own_jellyfin_port = existing_jellyfin_port() if "jellyfin" in apps else None
 
     # 4. TRaSH / Recyclarr preset
     recyclarr_preset = existing.recyclarr_preset if existing else "hd_1080p"
@@ -1159,7 +1269,7 @@ def run_wizard(
     ).strip() or "Etc/UTC"
 
     hw_transcoding = existing.jellyfin_hw_transcoding if existing else sys_info.has_dri
-    if "jellyfin" in apps and sys_info.has_dri:
+    if "jellyfin" in apps and sys_info.has_dri and not own_jellyfin_port:
         hw_transcoding = _ask(
             questionary.confirm(
                 "GPU detected (/dev/dri). Enable hardware transcoding in Jellyfin?",
@@ -1211,8 +1321,8 @@ def run_wizard(
         apps=apps,
         storage=storage,
         vpn=vpn_cfg,
-        puid=existing.puid if existing else sys_info.default_uid,
-        pgid=existing.pgid if existing else sys_info.default_gid,
+        puid=puid,
+        pgid=pgid,
         username=existing.username if existing else sys_info.default_user,
         admin_username=admin_username,
         timezone=timezone,

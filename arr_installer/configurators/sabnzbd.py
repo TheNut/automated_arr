@@ -12,7 +12,7 @@ from arr_installer.configurators.base import (
     wait_for_file,
     wait_for_http,
 )
-from arr_installer.constants import CONFIG_DIR, SABNZBD_UNWANTED_EXTENSIONS, VPN_CONTAINER
+from arr_installer.constants import SABNZBD_UNWANTED_EXTENSIONS, STACKS_DIR, VPN_CONTAINER, app_config_dir
 from arr_installer.models import RuntimeSecrets, StackState
 
 
@@ -23,13 +23,13 @@ def configure_sabnzbd(
     hostname: str,
     primary_ip: str,
     console: Console,
-    config_dir: Path = CONFIG_DIR,
+    stacks_dir: Path = STACKS_DIR,
     base_url: str = "http://127.0.0.1:8080",
     client: httpx.Client | None = None,
     skip_wait: bool = False,
 ) -> str:
     """Configure SABnzbd per TRaSH Guides and return its API key."""
-    ini_path = config_dir / "sabnzbd" / "sabnzbd.ini"
+    ini_path = app_config_dir("sabnzbd", stacks_dir) / "sabnzbd.ini"
     if not skip_wait:
         wait_for_file(ini_path, timeout=90.0)
         wait_for_http(f"{base_url}/api?mode=version&output=json", timeout=90.0)

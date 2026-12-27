@@ -23,12 +23,16 @@ Interactive, TRaSH-Guides-compliant `*arr` stack installer, NAS share discoverer
 - **Optional Guided Indexer Setup (Prowlarr)**:
   - Tick popular Usenet indexers (**NZBgeek, NzbPlanet, DrunkenSlug, NZBFinder, DOGnzb, altHUB**, or Custom Newznab) and/or Torrent indexers (**YTS, EZTV, 1337x, Nyaa.si**, or Custom Torznab) right in the wizard — Prowlarr automatically syncs them straight into Radarr, Sonarr, and Lidarr.
 - **Local or Auto-Discovered NAS Storage**:
-  - Choose a local folder on your mini PC, **or** enter your NAS IP/hostname to auto-discover both **NFS** (`showmount`) and **SMB/CIFS** (`smbclient`) shares.
+  - Choose a folder on your server (including a share or merged folder you already mount yourself), **or** enter your NAS IP/hostname to auto-discover both **NFS** (`showmount`) and **SMB/CIFS** (`smbclient`) shares.
   - Configures boot-safe `/etc/fstab` (`x-systemd.automount,_netdev,nofail`), root-only `0600` SMB credentials, and a Docker systemd mount drop-in (`RequiresMountsFor=`) so containers never write to the local SSD if the NAS is offline.
   - When using a NAS with SABnzbd, choose whether to keep SABnzbd's `incomplete` unpack folder on the mini PC's local SSD or on the NAS share.
 - **Full [TRaSH Guides](https://trash-guides.info/) Auto-Configuration**:
-  - Unified `/data` container mount for instant atomic moves and hardlinks (`/data/usenet/{incomplete,complete/{movies,tv,music}}`, `/data/torrents`, `/data/media/{movies,tv,music}`).
-  - Local SSD config/SQLite storage (`/opt/arr-stack/config/<app>`).
+  - Unified `/data` container mount for instant atomic moves and hardlinks (`/data/usenet/{incomplete,complete/{movies,tv,music}}`, `/data/torrents`, `/data/media/{movies,tv,music}`). Already have a library? Enter your own folder names (e.g. `Movie`, `TV`, `downloads`).
+  - Asks which user and group IDs the apps run as, never changes the owner of existing folders, and tests writing and hardlinks as that user before any container is changed.
+  - For a partly read-only library, quality upgrades can be turned off. Only newly imported files are renamed; don't use **Rename Files** in Radarr/Sonarr on old titles.
+- **Existing Jellyfin**
+  - A Jellyfin stack you made yourself in `/opt/stacks/jellyfin` is left exactly as it is. Homepage and Seerr are pointed at its port.
+  - Local SSD config/SQLite storage (`/opt/stacks/<app>/config`).
   - Jellyfin-compatible TRaSH naming schemes, `copyUsingHardlinks=true`, `downloadPropersAndRepacks=doNotPrefer`, SABnzbd TRaSH settings & categories, Prowlarr full sync, Recyclarr v8 TRaSH profiles/CFs, and Jellyfin libraries.
 - **Re-runnable & Live Storage Migration**:
   - Re-run `sudo ./install.sh` anytime to add/remove apps or migrate storage (e.g. Local → NAS or NAS → Local). Existing settings are pre-selected from `/opt/arr-stack/state.json`, mounts and each app's `compose.yaml` are updated cleanly, and an optional `rsync -aH` step copies or moves existing media while preserving hardlinks.
@@ -110,12 +114,13 @@ At the end of installation, the Verification Dashboard automatically queries the
 | :--- | :--- |
 | `/opt/stacks/<app>/compose.yaml` | One stack per app (its own Dockge entry) |
 | `/opt/stacks/<app>/.env` | That app's values (root-only). Holds `QBT_USER`/`QBT_PASS` for qBittorrent and the VPN login for `vpngateway` |
+| `/opt/stacks/<app>/config` | That app's settings & SQLite databases (always on local SSD) |
 | `/opt/stacks/qbittorrent/qbittorrent/config` | qBittorrent settings |
 | `/opt/stacks/vpngateway/gluetun` | Gluetun data |
 | `/opt/arr-stack/state.json` | Persisted wizard selections for re-runs & migrations |
-| `/opt/arr-stack/config/<app>` | All other app configs & SQLite databases (always on local SSD) |
 | `/etc/arr-stack/.smbcredentials` | Root-only (`0600`) SMB credentials when SMB auth is used |
-| `/etc/systemd/system/docker.service.d/arr-mounts.conf` | Ensures Docker waits for NAS mount before starting containers |
+| `/etc/systemd/system/docker.service.d/arr-mounts.conf` | Ensures Docker waits for a NAS mount made by the installer |
+| `/etc/systemd/system/docker.service.d/arr-media-wait.conf` | Makes Docker wait up to 3 minutes at boot for a media folder on a mount you made yourself (runs `/opt/arr-stack/wait-for-media.sh`) |
 
 ## Development & Tests
 
@@ -144,6 +149,7 @@ sudo docker compose pull && sudo docker compose up -d   # Upgrade
 - **After recreating or upgrading `vpngateway`,** redeploy every app that goes through it with `sudo docker compose up -d --force-recreate`. Re-running the installer does this for the apps it manages.
 - **Ports of VPN-routed apps** are published in the `vpngateway` stack, not in the app's own stack.
 - **Your edits:** re-running the installer rewrites `compose.yaml`. A changed file is first saved as `compose.yaml.bak-<date>`. Your own lines in `.env`, and extra ports and variables on `vpngateway`, are kept.
+- **Deleting a stack in Dockge** removes its whole folder, including the app's settings. Use **Stop** or **Down** if you want to keep them.
 - **qBittorrent login:** change `QBT_USER` / `QBT_PASS` in its `.env` and redeploy. A password changed in the Web UI is reset at the next start. Re-run the installer too, so the other apps get the new login.
 
 ### Upgrade the Installer Script

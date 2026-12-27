@@ -10,7 +10,7 @@ import yaml
 from rich.console import Console
 
 from arr_installer.configurators.base import wait_for_file, wait_for_http
-from arr_installer.constants import CONFIG_DIR
+from arr_installer.constants import STACKS_DIR, app_config_dir
 
 
 def read_bazarr_api_key(config_yaml: Path) -> str:
@@ -31,13 +31,13 @@ def configure_bazarr(
     sonarr_host: str = "sonarr",
     admin_creds: tuple[str, str] | None = None,
     console: Console,
-    config_dir: Path = CONFIG_DIR,
+    stacks_dir: Path = STACKS_DIR,
     base_url: str = "http://127.0.0.1:6767",
     client: httpx.Client | None = None,
     skip_wait: bool = False,
 ) -> str:
     """Configure Bazarr to connect to Radarr/Sonarr and apply unified Web UI auth."""
-    cfg_path = config_dir / "bazarr" / "config" / "config.yaml"
+    cfg_path = app_config_dir("bazarr", stacks_dir) / "config" / "config.yaml"
     if not skip_wait:
         wait_for_file(cfg_path, timeout=90.0)
         wait_for_http(f"{base_url}/", timeout=120.0)

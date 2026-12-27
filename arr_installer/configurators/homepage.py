@@ -10,7 +10,8 @@ from typing import Any
 import yaml
 from rich.console import Console
 
-from arr_installer.constants import CONFIG_DIR, JELLYFIN_API_KEY_FILE, VPN_CONTAINER
+from arr_installer.constants import JELLYFIN_API_KEY_FILE, STACKS_DIR, VPN_CONTAINER, app_config_dir
+from arr_installer.docker.compose import existing_jellyfin_port
 from arr_installer.models import StackState, app_host
 
 
@@ -20,9 +21,9 @@ def _read_optional_text(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="ignore").strip()
 
 
-def _read_seerr_api_key(config_dir: Path) -> str:
+def _read_seerr_api_key(stacks_dir: Path) -> str:
     """Return Seerr API key only after its initial Jellyfin setup is completed."""
-    settings_file = config_dir / "seerr" / "settings.json"
+    settings_file = app_config_dir("seerr", stacks_dir) / "settings.json"
     if not settings_file.exists():
         return ""
     try:
@@ -87,6 +88,11 @@ def build_homepage_configs(
     arr_group: list[dict[str, Any]] = []
     dl_group: list[dict[str, Any]] = []
 
+    own_jellyfin_port = existing_jellyfin_port()
+    jellyfin_port = own_jellyfin_port or 8096
+    # A Jellyfin stack the user made isn't on our Docker network, so use the LAN address
+    jellyfin_host = primary_ip if own_jellyfin_port else "jellyfin"
+
     def host(app_id: str) -> str:
         return app_host(state.vpn, "homepage", app_id, primary_ip)
 
@@ -94,7 +100,7 @@ def build_homepage_configs(
     if "jellyfin" in state.apps:
         entry: dict[str, Any] = {
             "icon": "jellyfin.png",
-            "href": f"http://{primary_ip}:8096",
+            "href": f"http://{primary_ip}:{jellyfin_port}",
             "description": "Media Server",
             "server": "my-docker",
             "container": "jellyfin",
@@ -102,7 +108,7 @@ def build_homepage_configs(
         if jellyfin_api_key:
             entry["widget"] = {
                 "type": "jellyfin",
-                "url": "http://jellyfin:8096",
+                "url": f"http://{jellyfin_host}:{jellyfin_port}",
                 "key": jellyfin_api_key,
                 "version": 2,
                 "enableBlocks": True,
@@ -294,15 +300,15 @@ def configure_homepage(
     qbittorrent_creds: tuple[str, str] | None = None,
     bazarr_api_key: str | None = None,
     console: Console,
-    config_dir: Path = CONFIG_DIR,
+    stacks_dir: Path = STACKS_DIR,
     jellyfin_api_key_file: Path = JELLYFIN_API_KEY_FILE,
 ) -> Path:
     """Write Homepage configuration files wired with live API keys & Docker stats."""
-    hp_dir = config_dir / "homepage"
+    hp_dir = app_config_dir("homepage", stacks_dir)
     hp_dir.mkdir(parents=True, exist_ok=True)
 
     jf_key = _read_optional_text(jellyfin_api_key_file)
-    seerr_key = _read_seerr_api_key(config_dir)
+    seerr_key = _read_seerr_api_key(stacks_dir)
 
     configs = build_homepage_configs(
         state,

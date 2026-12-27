@@ -13,7 +13,7 @@ from arr_installer.configurators.base import (
     wait_for_file,
     wait_for_http,
 )
-from arr_installer.constants import CONFIG_DIR, LIDARR_TRASH_NAMING
+from arr_installer.constants import LIDARR_TRASH_NAMING, STACKS_DIR, app_config_dir
 
 
 def configure_lidarr(
@@ -23,14 +23,16 @@ def configure_lidarr(
     qbittorrent_host: str = "qbittorrent",
     sabnzbd_host: str = "sabnzbd",
     admin_creds: tuple[str, str] | None = None,
+    root_folder: str = "/data/media/music",
+    library_readonly: bool = False,
     console: Console,
-    config_dir: Path = CONFIG_DIR,
+    stacks_dir: Path = STACKS_DIR,
     base_url: str = "http://127.0.0.1:8686",
     client: httpx.Client | None = None,
     skip_wait: bool = False,
 ) -> str:
     """Configure Lidarr root folder, naming, hardlinks, auth, and download clients."""
-    xml_path = config_dir / "lidarr" / "config.xml"
+    xml_path = app_config_dir("lidarr", stacks_dir) / "config.xml"
     if not skip_wait:
         wait_for_file(xml_path, timeout=90.0)
         wait_for_http(f"{base_url}/ping", timeout=120.0)
@@ -40,14 +42,14 @@ def configure_lidarr(
     with ArrApiClient(base_url, api_key, api_version="v1", client=client) as api:
         if admin_creds and admin_creds[1]:
             api.configure_host_auth(admin_creds[0], admin_creds[1])
-        api.ensure_root_folder("/data/media/music", is_lidarr=True)
+        api.ensure_root_folder(root_folder, is_lidarr=True)
         api.update_config_resource(
             "mediamanagement",
             {
                 "copyUsingHardlinks": True,
                 "downloadPropersAndRepacks": "doNotPrefer",
                 "createEmptyArtistFolders": False,
-                "deleteEmptyFolders": True,
+                "deleteEmptyFolders": not library_readonly,
             },
         )
         api.update_config_resource("naming", LIDARR_TRASH_NAMING)
@@ -71,7 +73,7 @@ def configure_lidarr(
 
     console.print(
         "[green]✓[/green] Lidarr configured "
-        "(root=[cyan]/data/media/music[/cyan], Jellyfin naming, hardlinks=on"
+        f"(root=[cyan]{root_folder}[/cyan], Jellyfin naming, hardlinks=on"
         + (f", clients={', '.join(linked)}" if linked else "")
         + ")."
     )

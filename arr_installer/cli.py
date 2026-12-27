@@ -21,9 +21,12 @@ from arr_installer.configurators.radarr import configure_radarr
 from arr_installer.configurators.recyclarr import configure_recyclarr
 from arr_installer.configurators.sabnzbd import configure_sabnzbd
 from arr_installer.configurators.sonarr import configure_sonarr
-from arr_installer.constants import CONFIG_DIR, STACKS_DIR
+from arr_installer.constants import LEGACY_CONFIG_DIR, STACKS_DIR
 from arr_installer.docker.compose import (
     check_container_conflicts,
+    existing_jellyfin_port,
+    jellyfin_url,
+    migrate_app_configs,
     migrate_legacy_stack,
     read_qbittorrent_login,
     stack_name,
@@ -38,7 +41,13 @@ from arr_installer.docker.vpn import (
 from arr_installer.models import IndexerSpec, MigrationAction, RuntimeSecrets, StackState, app_host
 from arr_installer.state import diff_states, load_state, save_state
 from arr_installer.system.nas import apply_nas_mount
-from arr_installer.system.storage import ensure_trash_directories, migrate_storage_data
+from arr_installer.system.storage import (
+    check_media_access,
+    configure_media_wait,
+    ensure_config_directories,
+    ensure_media_directories,
+    migrate_storage_data,
+)
 from arr_installer.system.ubuntu import (
     detect_system_info,
     ensure_docker_installed,
@@ -148,7 +157,18 @@ def execute_deployment(
     if not dry_run:
         check_container_conflicts(state)
 
-    console.rule("[bold cyan]Phase 2: Storage, NAS Mounts & TRaSH Directories[/bold cyan]")
+    console.rule("[bold cyan]Phase 2: Storage, NAS Mounts & Media Folders[/bold cyan]")
+    own_jellyfin_port = existing_jellyfin_port() if "jellyfin" in state.apps else None
+
+    def prepare_media() -> None:
+        ensure_media_directories(state, console, dry_run=dry_run)
+        if not dry_run:
+            check_media_access(state, console)
+
+    # Test a local path before stopping anything; a NAS share has to be mounted first
+    if state.storage.mode == "local":
+        prepare_media()
+
     if diff.needs_stack_stop_before_storage or (not diff.is_first_install and diff.vpn_changed):
         # The VPN gateway stays up: other containers of yours may be using it
         stacks_down(existing.apps if existing else [], console, dry_run=dry_run)
@@ -157,6 +177,7 @@ def execute_deployment(
     if existing and existing.vpn.enabled and not state.vpn.enabled:
         stacks_down(["gluetun"], console, dry_run=dry_run)
     migrate_legacy_stack(console, dry_run=dry_run)
+    migrate_app_configs(existing.apps if existing else [], console, dry_run=dry_run)
 
     old_mount_point = existing.storage.mount_point if existing else None
     if diff.nas_mount_changed or state.storage.mode == "nas":
@@ -170,7 +191,12 @@ def execute_deployment(
             dry_run=dry_run,
         )
 
-    ensure_trash_directories(state, console, dry_run=dry_run)
+    if state.storage.mode == "nas":
+        prepare_media()
+    configure_media_wait(state, console, dry_run=dry_run)
+    ensure_config_directories(
+        state, console, skip={"jellyfin"} if own_jellyfin_port else None, dry_run=dry_run
+    )
 
     if diff.storage_changed and diff.old_media_root:
         migrate_storage_data(
@@ -204,7 +230,10 @@ def execute_deployment(
     # Optionally purge removed app configs only after their containers are gone
     if result.purge_removed_configs and diff.removed_apps and not dry_run:
         for app_id in diff.removed_apps:
-            for folder in (CONFIG_DIR / app_id, STACKS_DIR / stack_name(app_id)):
+            folders = [LEGACY_CONFIG_DIR / app_id]
+            if app_id != "jellyfin" or existing_jellyfin_port() is None:
+                folders.append(STACKS_DIR / stack_name(app_id))
+            for folder in folders:
                 if folder.exists():
                     shutil.rmtree(folder)
                     console.print(f"[dim]Removed {folder}[/dim]")
@@ -255,6 +284,8 @@ def execute_deployment(
                 via_vpn=state.vpn.routes_app("qbittorrent"),
                 vpn_port_forwarding=state.vpn.port_forwarding,
                 static_listen_port=static_qbit_port,
+                save_path=f"/data/{state.storage.downloads_dir}",
+                incomplete_path=f"/data/{state.storage.incomplete_dir}",
             )
 
     if "radarr" in state.apps:
@@ -263,6 +294,8 @@ def execute_deployment(
             qbittorrent_creds=qbit_creds,
             qbittorrent_host=host("radarr", "qbittorrent"),
             sabnzbd_host=host("radarr", "sabnzbd"),
+            root_folder=f"/data/{state.storage.movies_dir}",
+            library_readonly=state.storage.library_readonly,
             admin_creds=admin_creds,
             console=console,
         )
@@ -273,6 +306,8 @@ def execute_deployment(
             qbittorrent_creds=qbit_creds,
             qbittorrent_host=host("sonarr", "qbittorrent"),
             sabnzbd_host=host("sonarr", "sabnzbd"),
+            root_folder=f"/data/{state.storage.tv_dir}",
+            library_readonly=state.storage.library_readonly,
             admin_creds=admin_creds,
             console=console,
         )
@@ -283,6 +318,8 @@ def execute_deployment(
             qbittorrent_creds=qbit_creds,
             qbittorrent_host=host("lidarr", "qbittorrent"),
             sabnzbd_host=host("lidarr", "sabnzbd"),
+            root_folder=f"/data/{state.storage.music_dir}",
+            library_readonly=state.storage.library_readonly,
             admin_creds=admin_creds,
             console=console,
         )
@@ -326,7 +363,12 @@ def execute_deployment(
             console=console,
         )
 
-    if "jellyfin" in state.apps:
+    if own_jellyfin_port:
+        console.print(
+            "[green]✓[/green] Using your existing Jellyfin on port "
+            f"[cyan]{own_jellyfin_port}[/cyan] (its stack, settings and libraries are unchanged)."
+        )
+    elif "jellyfin" in state.apps:
         configure_jellyfin(
             state,
             result.secrets,
@@ -337,7 +379,7 @@ def execute_deployment(
         wait_for_http("http://127.0.0.1:5055/api/v1/status", timeout=90.0)
         console.print(
             "[green]✓[/green] Seerr ready (sign in with Jellyfin at "
-            f"[cyan]http://{sys_info.primary_ip}:5055[/cyan] using [bold]http://jellyfin:8096[/bold])."
+            f"[cyan]http://{sys_info.primary_ip}:5055[/cyan] using [bold]{jellyfin_url(sys_info.primary_ip)}[/bold])."
         )
 
     if "homepage" in state.apps:

@@ -19,11 +19,10 @@ from arr_installer.configurators.radarr import configure_radarr
 from arr_installer.configurators.sabnzbd import configure_sabnzbd
 from arr_installer.configurators.sonarr import configure_sonarr
 from arr_installer.models import IndexerSpec, RuntimeSecrets, StackState, StorageConfig
-from arr_installer.verify import check_hardlink_and_atomic_move
 
 
 def _write_arr_xml(config_dir: Path, app: str, key: str) -> None:
-    d = config_dir / app
+    d = config_dir / app / "config"
     d.mkdir(parents=True, exist_ok=True)
     (d / "config.xml").write_text(
         f"<Config><ApiKey>{key}</ApiKey></Config>\n", encoding="utf-8"
@@ -31,7 +30,7 @@ def _write_arr_xml(config_dir: Path, app: str, key: str) -> None:
 
 
 def test_sabnzbd_configurator(tmp_path: Path) -> None:
-    sab_dir = tmp_path / "sabnzbd"
+    sab_dir = tmp_path / "sabnzbd" / "config"
     sab_dir.mkdir(parents=True)
     (sab_dir / "sabnzbd.ini").write_text(
         "__version__ = 19\n[misc]\napi_key = sab_secret_123\n", encoding="utf-8"
@@ -51,7 +50,7 @@ def test_sabnzbd_configurator(tmp_path: Path) -> None:
         hostname="ubuntu26",
         primary_ip="192.168.1.100",
         console=Console(quiet=True),
-        config_dir=tmp_path,
+        stacks_dir=tmp_path,
         client=client,
         skip_wait=True,
     )
@@ -241,7 +240,7 @@ def test_radarr_sonarr_lidarr_and_prowlarr_configurators(tmp_path: Path) -> None
         qbittorrent_creds=("testuser", "SuperPassword123"),
         admin_creds=("testuser", "SuperPassword123"),
         console=console,
-        config_dir=tmp_path,
+        stacks_dir=tmp_path,
         client=client,
         skip_wait=True,
     )
@@ -250,7 +249,7 @@ def test_radarr_sonarr_lidarr_and_prowlarr_configurators(tmp_path: Path) -> None
         qbittorrent_creds=("testuser", "SuperPassword123"),
         admin_creds=("testuser", "SuperPassword123"),
         console=console,
-        config_dir=tmp_path,
+        stacks_dir=tmp_path,
         client=client,
         skip_wait=True,
     )
@@ -259,7 +258,7 @@ def test_radarr_sonarr_lidarr_and_prowlarr_configurators(tmp_path: Path) -> None
         qbittorrent_creds=("testuser", "SuperPassword123"),
         admin_creds=("testuser", "SuperPassword123"),
         console=console,
-        config_dir=tmp_path,
+        stacks_dir=tmp_path,
         client=client,
         skip_wait=True,
     )
@@ -283,7 +282,7 @@ def test_radarr_sonarr_lidarr_and_prowlarr_configurators(tmp_path: Path) -> None
             ),
         ],
         console=console,
-        config_dir=tmp_path,
+        stacks_dir=tmp_path,
         client=client,
         skip_wait=True,
     )
@@ -434,10 +433,3 @@ def test_jellyfin_wizard_and_libraries(tmp_path: Path) -> None:
     )
     assert ok2 is True
     assert pw_updates == [{"NewPw": "NewPassword999!"}]
-
-
-def test_hardlink_and_atomic_move_local(tmp_path: Path) -> None:
-    hardlink_ok, atomic_ok, note = check_hardlink_and_atomic_move(tmp_path)
-    assert hardlink_ok is True
-    assert atomic_ok is True
-    assert note is None

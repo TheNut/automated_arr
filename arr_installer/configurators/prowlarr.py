@@ -14,7 +14,7 @@ from arr_installer.configurators.base import (
     wait_for_file,
     wait_for_http,
 )
-from arr_installer.constants import CONFIG_DIR
+from arr_installer.constants import STACKS_DIR, app_config_dir
 from arr_installer.models import IndexerSpec
 
 _PROWLARR_APP_SPECS: dict[str, tuple[str, str, int]] = {
@@ -220,7 +220,7 @@ def configure_prowlarr(
     prowlarr_hosts: dict[str, str] | None = None,
     flaresolverr_url: str | None = None,
     console: Console,
-    config_dir: Path = CONFIG_DIR,
+    stacks_dir: Path = STACKS_DIR,
     base_url: str = "http://127.0.0.1:9696",
     client: httpx.Client | None = None,
     skip_wait: bool = False,
@@ -229,7 +229,7 @@ def configure_prowlarr(
 
     `app_hosts` is how Prowlarr reaches each app; `prowlarr_hosts` is how each app reaches Prowlarr.
     """
-    xml_path = config_dir / "prowlarr" / "config.xml"
+    xml_path = app_config_dir("prowlarr", stacks_dir) / "config.xml"
     if not skip_wait:
         wait_for_file(xml_path, timeout=90.0)
         wait_for_http(f"{base_url}/ping", timeout=120.0)

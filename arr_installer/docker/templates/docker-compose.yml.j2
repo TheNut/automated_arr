@@ -84,18 +84,18 @@ services:
 {% elif app in ("radarr", "sonarr", "lidarr") %}
 {{ lsio() -}}
 {{ "    volumes:" }}
-      - ${CONFIG_DIR}/{{ app }}:/config
+      - ./config:/config
       - ${MEDIA_ROOT}:/data
 {{ net([port_map]) -}}
 {% elif app == "prowlarr" %}
 {{ lsio() -}}
 {{ "    volumes:" }}
-      - ${CONFIG_DIR}/prowlarr:/config
+      - ./config:/config
 {{ net([port_map]) -}}
 {% elif app == "sabnzbd" %}
 {{ lsio() -}}
 {{ "    volumes:" }}
-      - ${CONFIG_DIR}/sabnzbd:/config
+      - ./config:/config
       - ${MEDIA_ROOT}:/data
 {% if sabnzbd_local_incomplete %}
       - ${SABNZBD_INCOMPLETE_DIR}:/incomplete
@@ -120,8 +120,8 @@ services:
 {% elif app == "jellyfin" %}
 {{ lsio(false) -}}
 {{ "    volumes:" }}
-      - ${CONFIG_DIR}/jellyfin:/config
-      - ${MEDIA_ROOT}/media:/data/media{{ ":ro" if jellyfin_media_readonly else "" }}
+      - ./config:/config
+      - ${MEDIA_ROOT}{{ "/media:/data/media" if standard_layout else ":/data" }}{{ ":ro" if jellyfin_media_readonly else "" }}
 {% if jellyfin_hw_transcoding %}
     devices:
       - /dev/dri:/dev/dri
@@ -139,14 +139,14 @@ services:
       - TZ=${TZ}
       - CRON_SCHEDULE=@daily
     volumes:
-      - ${CONFIG_DIR}/recyclarr:/config
+      - ./config:/config
     networks:
       - {{ network }}
 {% elif app == "bazarr" %}
 {{ lsio(false) -}}
 {{ "    volumes:" }}
-      - ${CONFIG_DIR}/bazarr:/config
-      - ${MEDIA_ROOT}/media:/data/media
+      - ./config:/config
+      - ${MEDIA_ROOT}{{ "/media:/data/media" if standard_layout else ":/data" }}
 {{ net([port_map]) -}}
 {% elif app == "seerr" %}
     init: true
@@ -156,7 +156,7 @@ services:
       - LOG_LEVEL=info
       - PORT=5055
     volumes:
-      - ${CONFIG_DIR}/seerr:/app/config
+      - ./config:/app/config
 {{ net([port_map]) -}}
 {% elif app == "flaresolverr" %}
     environment:
@@ -177,7 +177,7 @@ services:
       - TZ=${TZ}
       - HOMEPAGE_ALLOWED_HOSTS=*
     volumes:
-      - ${CONFIG_DIR}/homepage:/app/config
+      - ./config:/app/config
       - ${MEDIA_ROOT}:/data:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
 {{ net([port_map]) -}}
