@@ -123,7 +123,9 @@ def configure_qbittorrent(
                 data={"category": cat_name, "savePath": cat_path},
                 headers=_qbt_headers(base_url),
             )
-            cat_resp.raise_for_status()
+            # qBittorrent answers 409 when an existing category already has these settings
+            if not (cat_name in existing_cats and cat_resp.status_code == 409):
+                cat_resp.raise_for_status()
 
         console.print(
             "[green]✓[/green] qBittorrent configured "

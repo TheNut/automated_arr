@@ -109,6 +109,9 @@ services:
 {% endif %}
       - QBT_USER=${QBT_USER}
       - QBT_PASS=${QBT_PASS}
+    labels:
+      # Changes with the login script below, so Compose recreates the container when it changes
+      - arr-installer.login-script=@LOGIN_SCRIPT_HASH@
     configs:
       - source: qbt-init
         target: /custom-cont-init.d/10-webui-auth.sh

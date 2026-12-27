@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -171,7 +172,7 @@ def render_compose_yaml(
     ] + [(port, "added by you") for port in extra_ports]
 
     port = APP_REGISTRY[app].port
-    return _JINJA_ENV.get_template("docker-compose.yml.j2").render(
+    text = _JINJA_ENV.get_template("docker-compose.yml.j2").render(
         app=app,
         container=stack_name(app),
         registry=APP_REGISTRY,
@@ -194,6 +195,12 @@ def render_compose_yaml(
         docker_gid=state.docker_gid,
         vpn=state.vpn,
     )
+    if app == "qbittorrent":
+        # Compose ignores changes inside inline `configs`, but does notice changed labels
+        script = text.split("\nconfigs:\n", 1)[1]
+        digest = hashlib.sha256(script.encode()).hexdigest()[:12]
+        text = text.replace("@LOGIN_SCRIPT_HASH@", digest)
+    return text
 
 
 def stack_env_values(state: StackState, compose_text: str) -> dict[str, str]:

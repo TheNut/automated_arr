@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arr-installer"
-version = "2.3.1"
+version = "2.3.2"
 description = "Interactive TRaSH-Guides-compliant *arr stack installer, NAS discoverer, and auto-configurator for Ubuntu Server"
 readme = "README.md"
 requires-python = ">=3.11"

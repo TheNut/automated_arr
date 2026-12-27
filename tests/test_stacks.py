@@ -246,3 +246,18 @@ def test_qbittorrent_login_script_sets_password(tmp_path: Path, conf: str | None
     if conf and "[Z]" in conf:
         assert sections["[Z]"] == ["Username=keep"]
         assert "Port=8005" in sections["[WebUI]"]
+
+
+def test_qbittorrent_is_recreated_when_login_script_changes(monkeypatch) -> None:
+    state = StackState(apps=["qbittorrent"])
+
+    def label() -> str:
+        doc = yaml.safe_load(render_compose_yaml(state, "qbittorrent"))
+        return doc["services"]["qbittorrent"]["labels"][0]
+
+    before = label()
+    assert before == label() and "@" not in before
+    source, _, _ = compose._JINJA_ENV.loader.get_source(compose._JINJA_ENV, "docker-compose.yml.j2")
+    changed = compose._JINJA_ENV.from_string(source.replace("Web UI login set for", "Login set for"))
+    monkeypatch.setattr(compose._JINJA_ENV, "get_template", lambda _name: changed)
+    assert label() != before
