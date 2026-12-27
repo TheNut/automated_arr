@@ -186,30 +186,46 @@ services:
 
 configs:
   qbt-init:
-    # Sets the Web UI login from QBT_USER / QBT_PASS in .env each time the container starts
+    # Sets the Web UI login from QBT_USER / QBT_PASS in .env each time the container starts.
+    # qBittorrent 5.3 reads it from [WebUI]; older versions read it from [Preferences].
     content: |
       #!/bin/bash
-      CONF=/config/qBittorrent/qBittorrent.conf
-      mkdir -p /config/qBittorrent
-      [ -f "$$CONF" ] || printf '[Preferences]\n' > "$$CONF"
-      grep -q '^\[Preferences\]' "$$CONF" || printf '\n[Preferences]\n' >> "$$CONF"
-
-      HASH=$$(python3 -c "
-      import os,hashlib,base64
-      pw=os.environ['QBT_PASS'].encode()
-      salt=os.urandom(16)
-      dk=hashlib.pbkdf2_hmac('sha512',pw,salt,100000)
-      print(base64.b64encode(salt).decode()+':'+base64.b64encode(dk).decode())
-      ")
-
-      sed -i '/^WebUI\\Username=/d;/^WebUI\\Password_PBKDF2=/d' "$$CONF"
-      awk -v u="$$QBT_USER" -v h="@ByteArray($$HASH)" '
-        {print}
-        /^\[Preferences\]/ {
-          print "WebUI\\Username=" u
-          print "WebUI\\Password_PBKDF2=\"" h "\""
-        }' "$$CONF" > "$$CONF.tmp" && mv "$$CONF.tmp" "$$CONF"
-      chown abc:abc "$$CONF"
+      python3 - <<'PY'
+      import base64, hashlib, os, shutil
+      conf = "/config/qBittorrent/qBittorrent.conf"
+      salt = os.urandom(16)
+      key = hashlib.pbkdf2_hmac("sha512", os.environ["QBT_PASS"].encode(), salt, 100000)
+      hashed = ":".join(base64.b64encode(part).decode() for part in (salt, key))
+      wanted = {}
+      for section, prefix in (("[WebUI]", ""), ("[Preferences]", "WebUI\\")):
+          wanted[section] = [
+              (prefix + "Username=", os.environ["QBT_USER"]),
+              (prefix + "Password_PBKDF2=", '"@ByteArray(' + hashed + ')"'),
+          ]
+      os.makedirs(os.path.dirname(conf), exist_ok=True)
+      lines = []
+      if os.path.exists(conf):
+          with open(conf, encoding="utf-8", errors="surrogateescape") as f:
+              lines = f.read().splitlines()
+      out, section, seen = [], "", set()
+      for line in lines:
+          if line.startswith("["):
+              section = line.strip()
+          elif any(line.startswith(name) for name, _ in wanted.get(section, [])):
+              continue
+          out.append(line)
+          if line.strip() in wanted and line.startswith("[") and section not in seen:
+              seen.add(section)
+              out.extend(name + value for name, value in wanted[section])
+      for section in wanted:
+          if section not in seen:
+              out.extend(["", section] + [name + value for name, value in wanted[section]])
+      with open(conf + ".tmp", "w", encoding="utf-8", errors="surrogateescape") as f:
+          f.write("\n".join(out) + "\n")
+      os.replace(conf + ".tmp", conf)
+      shutil.chown(conf, "abc", "abc")
+      print("Web UI login set for", os.environ["QBT_USER"])
+      PY
 {% endif %}
 
 {% if routed %}

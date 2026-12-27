@@ -61,7 +61,8 @@ def configure_qbittorrent(
     try:
         if not _try_login(http, base_url, username, password):
             raise RuntimeError(
-                "Could not log in to qBittorrent with QBT_USER / QBT_PASS from its .env. "
+                "Could not log in to qBittorrent with QBT_USER / QBT_PASS from its .env, so the "
+                "remaining apps were not configured. "
                 "Check `docker logs qbittorrent`."
             )
 

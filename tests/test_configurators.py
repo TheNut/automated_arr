@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from rich.console import Console
 
 from arr_installer.configurators.jellyfin import configure_jellyfin
@@ -433,3 +434,23 @@ def test_jellyfin_wizard_and_libraries(tmp_path: Path) -> None:
     )
     assert ok2 is True
     assert pw_updates == [{"NewPw": "NewPassword999!"}]
+
+
+def test_rejected_download_client_is_reported_not_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
+    from arr_installer.configurators import arr_common
+
+    monkeypatch.setattr(arr_common.time, "sleep", lambda _s: None)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(400, json=[{"errorMessage": "Authentication failure"}])
+        if request.url.path.endswith("/schema"):
+            return httpx.Response(200, json=[{"implementation": "QBittorrent", "fields": []}])
+        return httpx.Response(200, json=[])
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    api = arr_common.ArrApiClient("http://x", "k", client=client)
+    error = api.ensure_qbittorrent_client(
+        username="a", password="b", category_field="movieCategory", category_value="movies"
+    )
+    assert error == "Authentication failure"

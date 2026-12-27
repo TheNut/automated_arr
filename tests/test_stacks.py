@@ -199,25 +199,50 @@ def test_docker_compose_accepts_every_stack(tmp_path: Path, routed: list[str]) -
             assert "it's $$5" in res.stdout.replace("''", "'")
 
 
-@pytest.mark.parametrize("conf", [None, "[Preferences]\nWebUI\\Port=8005\nWebUI\\Username=old\nWebUI\\Password_PBKDF2=\"x\"\n", "[BitTorrent]\nA=1\n"])
+@pytest.mark.parametrize(
+    "conf",
+    [
+        None,
+        '[Preferences]\nWebUI\\Port=8005\nWebUI\\Username=old\nWebUI\\Password_PBKDF2="x"\n',
+        "[BitTorrent]\nA=1\n",
+        # qBittorrent 5.3+: login moved to [WebUI], older entries are ignored
+        '[Meta]\nMigrationVersion=12\n\n[WebUI]\nPort=8005\nUsername=old\nPassword_PBKDF2="x"\n\n[Z]\nUsername=keep\n',
+    ],
+)
 def test_qbittorrent_login_script_sets_password(tmp_path: Path, conf: str | None) -> None:
     doc = yaml.safe_load(render_compose_yaml(StackState(apps=["qbittorrent"]), "qbittorrent"))
     assert doc["services"]["qbittorrent"]["configs"][0]["mode"] == 0o755
-    script = doc["configs"]["qbt-init"]["content"].replace("$$", "$")
-    script = script.replace("/config/", f"{tmp_path}/").replace("chown abc:abc", "true")
+    content = doc["configs"]["qbt-init"]["content"]
+    assert "$" not in content  # nothing for Compose to substitute
+    script = tmp_path / "10-webui-auth.sh"
+    script.write_text(
+        content.replace("/config/", f"{tmp_path}/").replace('shutil.chown(conf, "abc", "abc")', "")
+    )
     target = tmp_path / "qBittorrent" / "qBittorrent.conf"
     if conf:
         target.parent.mkdir()
         target.write_text(conf)
     for _ in range(2):  # container restarts must not pile up entries
-        subprocess.run(
-            ["bash", "-e", "-c", script], check=True, env={**os.environ, "QBT_USER": "me", "QBT_PASS": "pa$s 'x"}
-        )
-    lines = target.read_text().splitlines()
-    assert lines.count("WebUI\\Username=me") == 1
-    hashed = [ln for ln in lines if ln.startswith("WebUI\\Password_PBKDF2=")]
-    assert len(hashed) == 1
-    salt, digest = hashed[0].split("@ByteArray(")[1].rstrip(')"').split(":")
-    salt, digest = (v + "=" * (-len(v) % 4) for v in (salt, digest))
-    expected = hashlib.pbkdf2_hmac("sha512", b"pa$s 'x", base64.b64decode(salt), 100_000)
-    assert base64.b64decode(digest) == expected
+        # The LinuxServer image runs custom scripts with bash
+        env = {**os.environ, "QBT_USER": "me", "QBT_PASS": "pa$s 'x"}
+        subprocess.run(["/bin/bash", str(script)], check=True, env=env)
+
+    sections: dict[str, list[str]] = {}
+    for line in target.read_text().splitlines():
+        if line.startswith("["):
+            assert line not in sections
+            current = sections.setdefault(line, [])
+        elif line:
+            current.append(line)
+    for section, prefix in (("[WebUI]", ""), ("[Preferences]", "WebUI\\")):
+        assert [ln for ln in sections[section] if ln.startswith(prefix + "Username=")] == [
+            prefix + "Username=me"
+        ]
+        hashes = [ln for ln in sections[section] if ln.startswith(prefix + "Password_PBKDF2=")]
+        assert len(hashes) == 1
+        salt, digest = hashes[0].split('"@ByteArray(')[1].removesuffix(')"').split(":")
+        expected = hashlib.pbkdf2_hmac("sha512", b"pa$s 'x", base64.b64decode(salt), 100_000)
+        assert base64.b64decode(digest) == expected
+    if conf and "[Z]" in conf:
+        assert sections["[Z]"] == ["Username=keep"]
+        assert "Port=8005" in sections["[WebUI]"]

@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import httpx
+
+
+def _validation_message(resp: httpx.Response) -> str:
+    try:
+        body = resp.json()
+        return "; ".join(str(item["errorMessage"]) for item in body) or "HTTP 400"
+    except (ValueError, KeyError, TypeError):
+        return "HTTP 400"
 
 
 class ArrApiClient:
@@ -129,7 +138,8 @@ class ArrApiClient:
         display_name: str,
         priority: int,
         field_overrides: dict[str, Any],
-    ) -> None:
+    ) -> str | None:
+        """Save a download client. Returns the app's error message if it rejects it."""
         existing_clients = self.get("downloadclient")
         existing = next(
             (c for c in existing_clients if c.get("implementation") == implementation),
@@ -163,10 +173,21 @@ class ArrApiClient:
             updated_fields.append(item)
         payload["fields"] = updated_fields
 
-        if existing is not None:
-            self.put(f"downloadclient/{existing['id']}", payload)
-        else:
-            self.post("downloadclient", payload)
+        # Saving also tests the connection, and the download client may still be starting
+        for attempt in range(3):
+            try:
+                if existing is not None:
+                    self.put(f"downloadclient/{existing['id']}", payload)
+                else:
+                    self.post("downloadclient", payload)
+                return None
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 400:
+                    raise
+                error = _validation_message(exc.response)
+            if attempt < 2:
+                time.sleep(5)
+        return error
 
     def ensure_sabnzbd_client(
         self,
@@ -176,9 +197,9 @@ class ArrApiClient:
         category_value: str,
         host: str = "sabnzbd",
         port: int = 8080,
-    ) -> None:
+    ) -> str | None:
         """Create or update SABnzbd as a download client using the app's own schema."""
-        self._upsert_download_client(
+        return self._upsert_download_client(
             implementation="Sabnzbd",
             display_name="SABnzbd",
             priority=1,
@@ -201,9 +222,9 @@ class ArrApiClient:
         category_value: str,
         host: str = "qbittorrent",
         port: int = 8005,
-    ) -> None:
+    ) -> str | None:
         """Create or update qBittorrent as a download client using the app's own schema."""
-        self._upsert_download_client(
+        return self._upsert_download_client(
             implementation="QBittorrent",
             display_name="qBittorrent",
             priority=1,

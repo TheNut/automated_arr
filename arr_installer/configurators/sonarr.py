@@ -38,7 +38,7 @@ def configure_sonarr(
         wait_for_http(f"{base_url}/ping", timeout=120.0)
 
     api_key = read_arr_api_key(xml_path)
-    linked: list[str] = []
+    clients: dict[str, str | None] = {}
     with ArrApiClient(base_url, api_key, api_version="v3", client=client) as api:
         if admin_creds and admin_creds[1]:
             api.configure_host_auth(admin_creds[0], admin_creds[1])
@@ -55,23 +55,28 @@ def configure_sonarr(
         )
         api.update_config_resource("naming", SONARR_TRASH_NAMING)
         if sabnzbd_api_key:
-            api.ensure_sabnzbd_client(
+            clients["SABnzbd"] = api.ensure_sabnzbd_client(
                 sabnzbd_api_key,
                 host=sabnzbd_host,
                 category_field="tvCategory",
                 category_value="tv",
             )
-            linked.append("SABnzbd")
         if qbittorrent_creds:
-            api.ensure_qbittorrent_client(
+            clients["qBittorrent"] = api.ensure_qbittorrent_client(
                 username=qbittorrent_creds[0],
                 password=qbittorrent_creds[1],
                 category_field="tvCategory",
                 category_value="tv",
                 host=qbittorrent_host,
             )
-            linked.append("qBittorrent")
 
+    linked = [name for name, error in clients.items() if error is None]
+    for name, error in clients.items():
+        if error:
+            console.print(
+                f"[yellow]![/yellow] Sonarr could not connect to {name}: {error}. "
+                "Add it under Settings > Download Clients, or re-run the installer."
+            )
     console.print(
         "[green]✓[/green] Sonarr configured "
         f"(root=[cyan]{root_folder}[/cyan], TRaSH naming, hardlinks=on"
