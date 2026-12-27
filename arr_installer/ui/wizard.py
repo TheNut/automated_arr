@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import socket
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,8 +22,8 @@ from arr_installer.constants import (
     GATEWAY_DIR,
     RECYCLARR_PRESETS,
 )
-from arr_installer.docker.compose import existing_jellyfin_port, read_qbittorrent_login
-from arr_installer.docker.registry import APP_ORDER, APP_REGISTRY, VPN_ROUTABLE_APPS
+from arr_installer.docker.compose import can_change_jellyfin_port, current_port, existing_jellyfin_port, read_qbittorrent_login
+from arr_installer.docker.registry import APP_ORDER, APP_REGISTRY, VPN_ROUTABLE_APPS, host_port, port_error
 from arr_installer.docker.vpn import (
     VPN_PROVIDER_ORDER,
     VPN_PROVIDERS,
@@ -191,7 +192,7 @@ def _prompt_vpn_config(
             "[bold cyan]Gluetun VPN Kill-Switch Configuration[/bold cyan]\n"
             "Routed apps share the [bold]vpngateway[/bold] container's network — if the VPN tunnel drops, "
             "all torrent traffic is blocked automatically.\n"
-            "• qBittorrent WebUI stays on [bold]:8005[/bold] (published on vpngateway); "
+            "• Routed apps keep their usual ports, published on vpngateway; "
             "host torrent port [bold]6881[/bold] is closed so peers only connect via VPN.\n"
             "• Each app is given the right address for the others automatically.",
             border_style="cyan",
@@ -879,6 +880,97 @@ def _prompt_media_folders(storage: StorageConfig, apps: list[str], *, rerun: boo
         )
 
 
+def _port_in_use(port: int) -> bool:
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("0.0.0.0", port))
+        except OSError:
+            return True
+    return False
+
+
+def _prompt_ports(
+    existing: StackState | None, apps: list[str], vpn: VpnConfig, console: Console
+) -> dict[str, int]:
+    """Ask for Web UI ports. Returns only the ports that differ from the defaults."""
+    fixed_jellyfin = "jellyfin" in apps and not can_change_jellyfin_port()
+    reserved = {existing_jellyfin_port() or 8096: "your Jellyfin"} if fixed_jellyfin else {}
+    labels = {
+        app: APP_REGISTRY[app].name
+        for app in apps
+        if APP_REGISTRY[app].port and not (app == "jellyfin" and fixed_jellyfin)
+    }
+    if vpn.enabled:
+        labels["gluetun"] = "VPN gateway control"
+
+    trial = StackState(apps=[a for a in labels if a != "gluetun"], vpn=vpn)
+    defaults = {app: host_port(trial, app) for app in labels}
+    installed = {app: port for app in labels if (port := current_port(app))}
+    # What is in place now wins, so changes made in Dockge are kept
+    ports = defaults | (existing.ports if existing else {}) | installed
+    ports = {app: ports[app] for app in labels}
+
+    def problem(app: str, port: int) -> str | None:
+        if port not in installed.values() and _port_in_use(port):
+            return f"Port {port} is already used by something else on this server"
+        trial.ports = ports | {app: port}
+        return port_error(trial, reserved=reserved)
+
+    customize = _ask(
+        questionary.confirm(
+            "Customize ports? (now: "
+            + ", ".join(f"{labels[app]} {port}" for app, port in ports.items())
+            + ")",
+            default=False,
+            style=_STYLE,
+        )
+    )
+    if customize and fixed_jellyfin:
+        console.print(
+            "[yellow]![/yellow] Jellyfin's port can't be changed here, because its compose file "
+            "doesn't set it as a plain port number. Change it in Dockge instead."
+        )
+    while customize:
+        for app, label in labels.items():
+            ports[app] = int(
+                _ask(
+                    questionary.text(
+                        f"{label} port:",
+                        default=str(ports[app]),
+                        validate=lambda v: (
+                            True
+                            if v.strip().isdigit() and 1 <= int(v) <= 65535
+                            else "Enter a number from 1 to 65535"
+                        ),
+                        style=_STYLE,
+                    )
+                )
+            )
+        # Checked together at the end, so two apps can swap ports
+        errors = list(dict.fromkeys(filter(None, (problem(a, ports[a]) for a in labels))))
+        if not errors:
+            break
+        for error in errors:
+            console.print(f"[red]{error}. Please choose again.[/red]")
+
+    while not customize and (bad := [a for a in labels if problem(a, ports[a])]):
+        app = bad[0]
+        console.print(f"[yellow]![/yellow] {problem(app, ports[app])}.")
+        ports[app] = int(
+            _ask(
+                questionary.text(
+                    f"Choose another port for {labels[app]}:",
+                    validate=lambda v, app=app: (
+                        (problem(app, int(v)) or True) if v.strip().isdigit() else "Enter a number"
+                    ),
+                    style=_STYLE,
+                )
+            )
+        )
+    return {app: port for app, port in ports.items() if port != defaults[app]}
+
+
 def _prompt_owner_ids(
     existing: StackState | None, storage: StorageConfig, sys_info: SystemInfo
 ) -> tuple[int, int]:
@@ -978,6 +1070,13 @@ def _render_summary(
             f"{diff.old_media_root} → {diff.new_media_root} (action: {result.migration_action})",
         )
 
+    if state.ports:
+        custom = [
+            f"{'VPN gateway control' if app == 'gluetun' else APP_REGISTRY[app].name}={port}"
+            for app, port in state.ports.items()
+        ]
+        table.add_row("Custom Ports", ", ".join(custom))
+
     table.add_row("User / Permissions", f"PUID={state.puid}, PGID={state.pgid}, UMASK=002")
     auth_desc = (
         f"{state.admin_username} / •••••••• (applied to all selected web apps)"
@@ -990,7 +1089,12 @@ def _render_summary(
         table.add_row("TRaSH Preset (Recyclarr)", RECYCLARR_PRESETS.get(state.recyclarr_preset, state.recyclarr_preset))
     own_jellyfin_port = existing_jellyfin_port() if "jellyfin" in state.apps else None
     if own_jellyfin_port:
-        table.add_row("Jellyfin", f"Existing stack on port {own_jellyfin_port}, left unchanged")
+        new_port = state.ports.get("jellyfin", own_jellyfin_port)
+        table.add_row(
+            "Jellyfin",
+            f"Existing stack on port {own_jellyfin_port}, "
+            + ("left unchanged" if new_port == own_jellyfin_port else f"port changes to {new_port}"),
+        )
     elif "jellyfin" in state.apps:
         hw = "Enabled (/dev/dri)" if state.jellyfin_hw_transcoding and sys_info.has_dri else "Disabled"
         table.add_row("Jellyfin HW Transcoding", hw)
@@ -1242,6 +1346,7 @@ def run_wizard(
     _prompt_media_folders(storage, apps, rerun=existing is not None)
     puid, pgid = _prompt_owner_ids(existing, storage, sys_info)
     own_jellyfin_port = existing_jellyfin_port() if "jellyfin" in apps else None
+    ports = _prompt_ports(existing, apps, vpn_cfg, console)
 
     # 4. TRaSH / Recyclarr preset
     recyclarr_preset = existing.recyclarr_preset if existing else "hd_1080p"
@@ -1323,6 +1428,7 @@ def run_wizard(
         vpn=vpn_cfg,
         puid=puid,
         pgid=pgid,
+        ports=ports,
         username=existing.username if existing else sys_info.default_user,
         admin_username=admin_username,
         timezone=timezone,

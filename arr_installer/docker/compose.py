@@ -20,11 +20,10 @@ from arr_installer.constants import (
     LEGACY_GLUETUN_ENV_FILE,
     STACKS_DIR,
     VPN_CONTAINER,
-    VPN_CONTROL_PORT,
     app_config_dir,
 )
 from arr_installer.docker.envfile import read_env_file, update_env_file
-from arr_installer.docker.registry import APP_REGISTRY
+from arr_installer.docker.registry import APP_REGISTRY, container_port, host_port, port_error
 from arr_installer.docker.vpn import (
     CREDENTIAL_VARS,
     credential_env_name,
@@ -70,35 +69,93 @@ MANAGED_MARKER = "managed by arr-installer"
 _COMPOSE_NAMES = ("compose.yaml", "docker-compose.yaml", "docker-compose.yml", "compose.yml")
 
 
+def _own_jellyfin_file(stacks_dir: Path) -> Path | None:
+    """Compose file of a Jellyfin stack the user made, or None if there isn't one."""
+    for name in _COMPOSE_NAMES:
+        path = stacks_dir / "jellyfin" / name
+        if path.is_file():
+            return None if MANAGED_MARKER in path.read_text(encoding="utf-8") else path
+    return None
+
+
+def _jellyfin_port_in(text: str) -> int | None:
+    try:
+        services = (yaml.safe_load(text) or {}).get("services") or {}
+        entries = [e for svc in services.values() for e in (svc or {}).get("ports") or []]
+    except (yaml.YAMLError, AttributeError):
+        return None
+    return _published_port(entries, 8096)
+
+
 def existing_jellyfin_port(stacks_dir: Path = STACKS_DIR) -> int | None:
     """Host port of a Jellyfin stack the user made themselves, or None if there isn't one.
 
-    Such a stack is left alone: its library and watch history live in the user's own folders.
+    Apart from its port, such a stack is left alone: its library and watch history live in
+    the user's own folders.
     """
-    for name in _COMPOSE_NAMES:
-        path = stacks_dir / "jellyfin" / name
-        if not path.is_file():
-            continue
-        text = path.read_text(encoding="utf-8")
-        if MANAGED_MARKER in text:
-            return None
-        try:
-            services = (yaml.safe_load(text) or {}).get("services") or {}
-            entries = [e for svc in services.values() for e in (svc or {}).get("ports") or []]
-        except (yaml.YAMLError, AttributeError):
-            entries = []
-        for entry in entries:
-            if _container_port(entry) != "8096":
-                continue
-            if isinstance(entry, dict):
-                published = str(entry.get("published", ""))
-            else:
-                parts = str(entry).split("/")[0].split(":")
-                published = parts[-2] if len(parts) > 1 else ""
-            if published.isdigit():
-                return int(published)
-        return 8096
+    path = _own_jellyfin_file(stacks_dir)
+    if path is None:
+        return None
+    return _jellyfin_port_in(path.read_text(encoding="utf-8")) or 8096
+
+
+def _with_jellyfin_port(text: str, port: int) -> str | None:
+    """Return the user's compose file with only the published port changed, or None."""
+    old = _jellyfin_port_in(text)
+    if old is None:
+        return None
+    for pattern in (rf"(?<![\d.]){old}(?=:8096(?!\d))", rf"(?<=published: ){old}\b", rf"(?<=published: [\"']){old}\b"):
+        changed, count = re.subn(pattern, str(port), text)
+        if count == 1 and _jellyfin_port_in(changed) == port:
+            return changed
     return None
+
+
+def can_change_jellyfin_port(stacks_dir: Path = STACKS_DIR) -> bool:
+    """False if the user's own Jellyfin stack sets its port in a way we can't edit safely."""
+    path = _own_jellyfin_file(stacks_dir)
+    return path is None or _with_jellyfin_port(path.read_text(encoding="utf-8"), 1) is not None
+
+
+def change_own_jellyfin_port(
+    state: StackState, console: Console, *, stacks_dir: Path = STACKS_DIR, dry_run: bool = False
+) -> bool:
+    """Apply a newly chosen port to the user's own Jellyfin stack and stop it.
+
+    Returns True if it has to be started again (once other apps have released their ports).
+    """
+    path = _own_jellyfin_file(stacks_dir)
+    wanted = state.ports.get("jellyfin")
+    if "jellyfin" not in state.apps or path is None or wanted is None:
+        return False
+    old = existing_jellyfin_port(stacks_dir)
+    if wanted == old:
+        return False
+    if dry_run:
+        console.print(f"[dim](dry-run) Would change Jellyfin's port from {old} to {wanted} in {path}[/dim]")
+        return False
+    text = path.read_text(encoding="utf-8")
+    changed = _with_jellyfin_port(text, wanted)
+    if changed is None:
+        raise RuntimeError(f"Could not change Jellyfin's port in {path}. Edit it there and re-run.")
+    backup = path.with_name(f"{path.name}.bak-{datetime.now():%Y%m%d-%H%M%S}")
+    shutil.copy2(path, backup)
+    run_cmd(_compose(path, "stop"))
+    path.write_text(changed, encoding="utf-8")
+    console.print(
+        f"[green]✓[/green] Jellyfin's port changed from {old} to {wanted} "
+        f"(nothing else in {path} was touched; previous file saved as {backup.name})."
+    )
+    if re.search(rf"(?<!\d){old}(?!\d)", changed):
+        console.print(f"[yellow]![/yellow] {path} still mentions {old}. Check whether that needs changing too.")
+    return True
+
+
+def start_own_jellyfin(console: Console, *, stacks_dir: Path = STACKS_DIR) -> None:
+    path = _own_jellyfin_file(stacks_dir)
+    if path is not None:
+        console.print("Starting jellyfin...")
+        run_cmd(_compose(path, "up", "-d"))
 
 
 def jellyfin_url(primary_ip: str, stacks_dir: Path = STACKS_DIR) -> str:
@@ -135,9 +192,64 @@ def _container_port(entry: object) -> str:
     return str(entry).split("/")[0].rsplit(":", 1)[-1]
 
 
-def _gateway_extras(service: dict) -> tuple[list[str], list[str]]:
+def _published_port(entries: list, inside: int) -> int | None:
+    for entry in entries:
+        if _container_port(entry) != str(inside):
+            continue
+        if isinstance(entry, dict):
+            published = str(entry.get("published", ""))
+        else:
+            parts = str(entry).split("/")[0].split(":")
+            published = parts[-2] if len(parts) > 1 else ""
+        if published.isdigit():
+            return int(published)
+    return None
+
+
+def _load_service(path: Path, name: str) -> dict:
+    try:
+        service = (yaml.safe_load(path.read_text(encoding="utf-8")) or {})["services"][name]
+    except (OSError, yaml.YAMLError, KeyError, TypeError):
+        return {}
+    return service if isinstance(service, dict) else {}
+
+
+def _qbittorrent_port_on_disk(stacks_dir: Path) -> int | None:
+    service = _load_service(stack_file("qbittorrent", stacks_dir), "qbittorrent")
+    port = read_compose_environment(service).get("WEBUI_PORT", "")
+    return int(port) if port.isdigit() else None
+
+
+def current_port(app: str, stacks_dir: Path = STACKS_DIR) -> int | None:
+    """Port an installed app uses now, including one changed by hand in Dockge."""
+    if app == "jellyfin" and (own := existing_jellyfin_port(stacks_dir)):
+        return own
+    if app == "gluetun":
+        inside = 8000
+    elif app == "qbittorrent":
+        return _qbittorrent_port_on_disk(stacks_dir)
+    else:
+        inside = APP_REGISTRY[app].port
+    own = _load_service(stack_file(app, stacks_dir), stack_name(app)).get("ports") or []
+    gateway = load_gateway_service(stacks_dir / VPN_CONTAINER).get("ports") or []
+    return _published_port(own, inside) or _published_port(gateway, inside)
+
+
+def apps_changing_port(state: StackState, stacks_dir: Path = STACKS_DIR) -> list[str]:
+    """Running apps to stop first so that ports can be swapped between them."""
+    return [
+        app
+        for app in stack_apps(state, stacks_dir)
+        if app != "gluetun"
+        and APP_REGISTRY[app].port
+        and current_port(app, stacks_dir) not in (None, host_port(state, app))
+    ]
+
+
+def _gateway_extras(service: dict, qbittorrent_ports: set[int]) -> tuple[list[str], list[str]]:
     """Ports and variables the user added to the gateway for things we don't manage."""
     ours = {str(a.port) for a in APP_REGISTRY.values() if a.port} | {"8000"}
+    ours |= {str(port) for port in qbittorrent_ports}
     ports = [
         str(entry)
         for entry in service.get("ports") or []
@@ -157,6 +269,7 @@ def render_compose_yaml(
     *,
     credentials: dict[str, str] | None = None,
     existing_gateway: dict | None = None,
+    previous_qbittorrent_port: int | None = None,
 ) -> str:
     """Render compose.yaml for one app ("gluetun" renders the VPN gateway)."""
     dri_groups: list[int] = []
@@ -166,20 +279,23 @@ def render_compose_yaml(
         dri_groups.append(state.video_gid)
 
     routed_apps = [a for a in state.apps if state.vpn.routes_app(a)]
-    extra_ports, extra_env = _gateway_extras(existing_gateway or {})
+    extra_ports, extra_env = _gateway_extras(
+        existing_gateway or {},
+        {previous_qbittorrent_port or 0, container_port(state, "qbittorrent")},
+    )
     gateway_ports = [
-        (f"{APP_REGISTRY[a].port}:{APP_REGISTRY[a].port}", APP_REGISTRY[a].name) for a in routed_apps
+        (f"{host_port(state, a)}:{container_port(state, a)}", APP_REGISTRY[a].name) for a in routed_apps
     ] + [(port, "added by you") for port in extra_ports]
 
-    port = APP_REGISTRY[app].port
     text = _JINJA_ENV.get_template("docker-compose.yml.j2").render(
         app=app,
         container=stack_name(app),
         registry=APP_REGISTRY,
         network=DOCKER_NETWORK,
         gateway=VPN_CONTAINER,
-        control_port=VPN_CONTROL_PORT,
-        port_map=f"{port}:{port}",
+        control_port=host_port(state, "gluetun"),
+        port_map=f"{host_port(state, app)}:{container_port(state, app)}",
+        qbit_port=container_port(state, "qbittorrent"),
         routed=app in routed_apps,
         qbit_routed="qbittorrent" in routed_apps,
         gateway_ports=gateway_ports,
@@ -257,6 +373,10 @@ def write_stack_files(
             console.print(f"[dim](dry-run) Would write {stack_file(app, stacks_dir)} and .env[/dim]")
         return
 
+    error = port_error(state)
+    if error:
+        raise RuntimeError(f"{error}. Choose different ports and re-run.")
+
     secret_updates: dict[str, dict[str, str]] = {}
     secret_removals: dict[str, set[str]] = {}
     credentials: dict[str, str] = {}
@@ -294,6 +414,7 @@ def write_stack_files(
             app,
             credentials=credentials,
             existing_gateway=load_gateway_service(gateway_dir) if app == "gluetun" else None,
+            previous_qbittorrent_port=_qbittorrent_port_on_disk(stacks_dir),
         )
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and path.read_text(encoding="utf-8") != text:

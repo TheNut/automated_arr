@@ -20,9 +20,12 @@ from arr_installer.configurators.qbittorrent import configure_qbittorrent
 from arr_installer.configurators.radarr import configure_radarr
 from arr_installer.configurators.recyclarr import configure_recyclarr
 from arr_installer.configurators.sabnzbd import configure_sabnzbd
+from arr_installer.configurators.seerr import update_seerr_jellyfin_port
 from arr_installer.configurators.sonarr import configure_sonarr
 from arr_installer.constants import LEGACY_CONFIG_DIR, STACKS_DIR
 from arr_installer.docker.compose import (
+    apps_changing_port,
+    change_own_jellyfin_port,
     check_container_conflicts,
     existing_jellyfin_port,
     jellyfin_url,
@@ -32,13 +35,15 @@ from arr_installer.docker.compose import (
     stack_name,
     stacks_down,
     stacks_up,
+    start_own_jellyfin,
     write_stack_files,
 )
+from arr_installer.docker.registry import app_address, host_port
 from arr_installer.docker.vpn import (
     build_gluetun_secret_env,
     install_custom_openvpn_config,
 )
-from arr_installer.models import IndexerSpec, MigrationAction, RuntimeSecrets, StackState, app_host
+from arr_installer.models import IndexerSpec, MigrationAction, RuntimeSecrets, StackState
 from arr_installer.state import diff_states, load_state, save_state
 from arr_installer.system.nas import apply_nas_mount
 from arr_installer.system.storage import (
@@ -218,6 +223,8 @@ def execute_deployment(
         if result.secrets.admin_password
         else None
     )
+    stacks_down(apps_changing_port(state), console, dry_run=dry_run)
+    restart_jellyfin = change_own_jellyfin_port(state, console, dry_run=dry_run)
     write_stack_files(
         state,
         console,
@@ -226,6 +233,9 @@ def execute_deployment(
         dry_run=dry_run,
     )
     stacks_up(state, console, dry_run=dry_run)
+    if restart_jellyfin:
+        start_own_jellyfin(console)
+        own_jellyfin_port = existing_jellyfin_port()
 
     # Optionally purge removed app configs only after their containers are gone
     if result.purge_removed_configs and diff.removed_apps and not dry_run:
@@ -243,6 +253,10 @@ def execute_deployment(
         return 0
 
     console.rule("[bold cyan]Phase 4: TRaSH Guides Auto-Configuration[/bold cyan]")
+
+    def local_url(app: str) -> str:
+        return f"http://127.0.0.1:{host_port(state, app)}"
+
     sab_key: str | None = None
     qbit_creds = read_qbittorrent_login() if "qbittorrent" in state.apps else None
     admin_creds = new_login
@@ -254,11 +268,15 @@ def execute_deployment(
             result.secrets,
             hostname=sys_info.hostname,
             primary_ip=sys_info.primary_ip,
+            base_url=local_url("sabnzbd"),
             console=console,
         )
 
     def host(source: str, target: str) -> str:
-        return app_host(state.vpn, source, target, sys_info.primary_ip)
+        return app_address(state, source, target, sys_info.primary_ip)[0]
+
+    def port(source: str, target: str) -> int:
+        return app_address(state, source, target, sys_info.primary_ip)[1]
 
     static_qbit_port: int | None = None
     if state.vpn.firewall_vpn_input_ports:
@@ -280,6 +298,7 @@ def execute_deployment(
         else:
             configure_qbittorrent(
                 *qbit_creds,
+                base_url=local_url("qbittorrent"),
                 console=console,
                 via_vpn=state.vpn.routes_app("qbittorrent"),
                 vpn_port_forwarding=state.vpn.port_forwarding,
@@ -294,6 +313,9 @@ def execute_deployment(
             qbittorrent_creds=qbit_creds,
             qbittorrent_host=host("radarr", "qbittorrent"),
             sabnzbd_host=host("radarr", "sabnzbd"),
+            qbittorrent_port=port("radarr", "qbittorrent"),
+            sabnzbd_port=port("radarr", "sabnzbd"),
+            base_url=local_url("radarr"),
             root_folder=f"/data/{state.storage.movies_dir}",
             library_readonly=state.storage.library_readonly,
             admin_creds=admin_creds,
@@ -306,6 +328,9 @@ def execute_deployment(
             qbittorrent_creds=qbit_creds,
             qbittorrent_host=host("sonarr", "qbittorrent"),
             sabnzbd_host=host("sonarr", "sabnzbd"),
+            qbittorrent_port=port("sonarr", "qbittorrent"),
+            sabnzbd_port=port("sonarr", "sabnzbd"),
+            base_url=local_url("sonarr"),
             root_folder=f"/data/{state.storage.tv_dir}",
             library_readonly=state.storage.library_readonly,
             admin_creds=admin_creds,
@@ -318,6 +343,9 @@ def execute_deployment(
             qbittorrent_creds=qbit_creds,
             qbittorrent_host=host("lidarr", "qbittorrent"),
             sabnzbd_host=host("lidarr", "sabnzbd"),
+            qbittorrent_port=port("lidarr", "qbittorrent"),
+            sabnzbd_port=port("lidarr", "sabnzbd"),
+            base_url=local_url("lidarr"),
             root_folder=f"/data/{state.storage.music_dir}",
             library_readonly=state.storage.library_readonly,
             admin_creds=admin_creds,
@@ -325,7 +353,7 @@ def execute_deployment(
         )
 
     if "flaresolverr" in state.apps:
-        wait_for_http("http://127.0.0.1:8191/health", timeout=60.0)
+        wait_for_http(f"{local_url('flaresolverr')}/health", timeout=60.0)
         console.print("[green]✓[/green] FlareSolverr ready.")
 
     if "prowlarr" in state.apps:
@@ -334,10 +362,13 @@ def execute_deployment(
             removed_apps=diff.removed_apps,
             admin_creds=admin_creds,
             indexers=result.secrets.indexers,
+            base_url=local_url("prowlarr"),
+            app_ports={a: port("prowlarr", a) for a in arr_keys},
+            prowlarr_ports={a: port(a, "prowlarr") for a in arr_keys},
             app_hosts={a: host("prowlarr", a) for a in arr_keys},
             prowlarr_hosts={a: host(a, "prowlarr") for a in arr_keys},
             flaresolverr_url=(
-                f"http://{host('prowlarr', 'flaresolverr')}:8191"
+                f"http://{host('prowlarr', 'flaresolverr')}:{port('prowlarr', 'flaresolverr')}"
                 if "flaresolverr" in state.apps
                 else None
             ),
@@ -351,6 +382,9 @@ def execute_deployment(
             sonarr_api_key=arr_keys.get("sonarr"),
             radarr_host=host("bazarr", "radarr"),
             sonarr_host=host("bazarr", "sonarr"),
+            radarr_port=port("bazarr", "radarr"),
+            sonarr_port=port("bazarr", "sonarr"),
+            base_url=local_url("bazarr"),
             admin_creds=admin_creds,
             console=console,
         )
@@ -366,21 +400,29 @@ def execute_deployment(
     if own_jellyfin_port:
         console.print(
             "[green]✓[/green] Using your existing Jellyfin on port "
-            f"[cyan]{own_jellyfin_port}[/cyan] (its stack, settings and libraries are unchanged)."
+            f"[cyan]{own_jellyfin_port}[/cyan] (its settings and libraries are unchanged)."
         )
     elif "jellyfin" in state.apps:
         configure_jellyfin(
             state,
             result.secrets,
+            base_url=local_url("jellyfin"),
             console=console,
         )
 
     if "seerr" in state.apps:
-        wait_for_http("http://127.0.0.1:5055/api/v1/status", timeout=90.0)
+        wait_for_http(f"{local_url('seerr')}/api/v1/status", timeout=90.0)
         console.print(
             "[green]✓[/green] Seerr ready (sign in with Jellyfin at "
-            f"[cyan]http://{sys_info.primary_ip}:5055[/cyan] using [bold]{jellyfin_url(sys_info.primary_ip)}[/bold])."
+            f"[cyan]http://{sys_info.primary_ip}:{host_port(state, 'seerr')}[/cyan] using [bold]{jellyfin_url(sys_info.primary_ip)}[/bold])."
         )
+        if "jellyfin" in state.apps:
+            update_seerr_jellyfin_port(
+                jellyfin_port=own_jellyfin_port or host_port(state, "jellyfin"),
+                server_names={sys_info.primary_ip, sys_info.hostname.lower()},
+                base_url=local_url("seerr"),
+                console=console,
+            )
 
     if "homepage" in state.apps:
         configure_homepage(

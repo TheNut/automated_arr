@@ -22,6 +22,8 @@ def configure_sonarr(
     qbittorrent_creds: tuple[str, str] | None = None,
     qbittorrent_host: str = "qbittorrent",
     sabnzbd_host: str = "sabnzbd",
+    qbittorrent_port: int = 8005,
+    sabnzbd_port: int = 8080,
     admin_creds: tuple[str, str] | None = None,
     root_folder: str = "/data/media/tv",
     library_readonly: bool = False,
@@ -58,6 +60,7 @@ def configure_sonarr(
             clients["SABnzbd"] = api.ensure_sabnzbd_client(
                 sabnzbd_api_key,
                 host=sabnzbd_host,
+                port=sabnzbd_port,
                 category_field="tvCategory",
                 category_value="tv",
             )
@@ -68,6 +71,7 @@ def configure_sonarr(
                 category_field="tvCategory",
                 category_value="tv",
                 host=qbittorrent_host,
+                port=qbittorrent_port,
             )
 
     linked = [name for name, error in clients.items() if error is None]

@@ -22,6 +22,8 @@ def configure_radarr(
     qbittorrent_creds: tuple[str, str] | None = None,
     qbittorrent_host: str = "qbittorrent",
     sabnzbd_host: str = "sabnzbd",
+    qbittorrent_port: int = 8005,
+    sabnzbd_port: int = 8080,
     admin_creds: tuple[str, str] | None = None,
     root_folder: str = "/data/media/movies",
     library_readonly: bool = False,
@@ -58,6 +60,7 @@ def configure_radarr(
             clients["SABnzbd"] = api.ensure_sabnzbd_client(
                 sabnzbd_api_key,
                 host=sabnzbd_host,
+                port=sabnzbd_port,
                 category_field="movieCategory",
                 category_value="movies",
             )
@@ -68,6 +71,7 @@ def configure_radarr(
                 category_field="movieCategory",
                 category_value="movies",
                 host=qbittorrent_host,
+                port=qbittorrent_port,
             )
 
     linked = [name for name, error in clients.items() if error is None]

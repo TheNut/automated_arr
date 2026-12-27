@@ -29,6 +29,8 @@ def configure_bazarr(
     sonarr_api_key: str | None = None,
     radarr_host: str = "radarr",
     sonarr_host: str = "sonarr",
+    radarr_port: int = 7878,
+    sonarr_port: int = 8989,
     admin_creds: tuple[str, str] | None = None,
     console: Console,
     stacks_dir: Path = STACKS_DIR,
@@ -53,7 +55,7 @@ def configure_bazarr(
             {
                 "settings-general-use_radarr": "true",
                 "settings-radarr-ip": radarr_host,
-                "settings-radarr-port": "7878",
+                "settings-radarr-port": str(radarr_port),
                 "settings-radarr-base_url": "",
                 "settings-radarr-ssl": "false",
                 "settings-radarr-apikey": radarr_api_key,
@@ -66,7 +68,7 @@ def configure_bazarr(
             {
                 "settings-general-use_sonarr": "true",
                 "settings-sonarr-ip": sonarr_host,
-                "settings-sonarr-port": "8989",
+                "settings-sonarr-port": str(sonarr_port),
                 "settings-sonarr-base_url": "",
                 "settings-sonarr-ssl": "false",
                 "settings-sonarr-apikey": sonarr_api_key,

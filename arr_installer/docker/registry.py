@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from arr_installer.constants import VPN_CONTROL_PORT
+from arr_installer.models import StackState, app_host
+
 
 @dataclass(frozen=True)
 class AppDefinition:
@@ -179,3 +182,50 @@ VPN_ROUTABLE_APPS: list[str] = [
 ]
 
 APP_ORDER: list[str] = [k for k, v in APP_REGISTRY.items() if v.category != "vpn"]
+
+
+def host_port(state: StackState, app: str) -> int:
+    """Port used to open an app from the LAN."""
+    default = VPN_CONTROL_PORT if app == "gluetun" else APP_REGISTRY[app].port
+    return state.ports.get(app, default)
+
+
+def container_port(state: StackState, app: str) -> int:
+    """Port an app listens on inside its container."""
+    if app == "gluetun":
+        return 8000
+    if app == "qbittorrent":
+        # qBittorrent rejects requests whose port differs from the one it listens on
+        return host_port(state, app)
+    return APP_REGISTRY[app].port
+
+
+def app_address(state: StackState, source: str, target: str, lan_ip: str) -> tuple[str, int]:
+    """Host and port that `source` must use to reach `target`."""
+    host = app_host(state.vpn, source, target, lan_ip)
+    via_lan = state.vpn.routes_app(source) and not state.vpn.routes_app(target)
+    return host, host_port(state, target) if via_lan else container_port(state, target)
+
+
+def port_error(state: StackState, *, reserved: dict[int, str] | None = None) -> str | None:
+    """Explain what is wrong with the chosen ports, or return None."""
+    seen = dict(reserved or {})
+    apps = [a for a in state.apps if APP_REGISTRY[a].port]
+    if state.vpn.enabled:
+        apps.append("gluetun")
+    for app in apps:
+        name = "VPN gateway control" if app == "gluetun" else APP_REGISTRY[app].name
+        port = host_port(state, app)
+        if not 1 <= port <= 65535:
+            return f"{name}: {port} is not a valid port"
+        if port in seen:
+            return f"{name} and {seen[port]} can't both use port {port}"
+        seen[port] = name
+    if "qbittorrent" in state.apps and state.vpn.routes_app("qbittorrent"):
+        # Everything behind the VPN shares one network, including Gluetun's own services
+        inside = {53, 8000, 8388, 8888, 9999} | {
+            container_port(state, a) for a in apps if a != "qbittorrent" and state.vpn.routes_app(a)
+        }
+        if host_port(state, "qbittorrent") in inside:
+            return f"qBittorrent: port {host_port(state, 'qbittorrent')} is already used inside the VPN"
+    return None

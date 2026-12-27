@@ -31,7 +31,7 @@ Interactive, TRaSH-Guides-compliant `*arr` stack installer, NAS share discoverer
   - Asks which user and group IDs the apps run as, never changes the owner of existing folders, and tests writing and hardlinks as that user before any container is changed.
   - For a partly read-only library, quality upgrades can be turned off. Only newly imported files are renamed; don't use **Rename Files** in Radarr/Sonarr on old titles.
 - **Existing Jellyfin**
-  - A Jellyfin stack you made yourself in `/opt/stacks/jellyfin` is left exactly as it is. Homepage and Seerr are pointed at its port.
+  - A Jellyfin stack you made yourself in `/opt/stacks/jellyfin` is kept as it is. Only its port changes, and only if you choose a new one under **Customize ports?**. Homepage is pointed at its port, and so is Seerr if it's already connected to Jellyfin through the server's address.
   - Local SSD config/SQLite storage (`/opt/stacks/<app>/config`).
   - Jellyfin-compatible TRaSH naming schemes, `copyUsingHardlinks=true`, `downloadPropersAndRepacks=doNotPrefer`, SABnzbd TRaSH settings & categories, Prowlarr full sync, Recyclarr v8 TRaSH profiles/CFs, and Jellyfin libraries.
 - **Re-runnable & Live Storage Migration**:
@@ -148,6 +148,7 @@ sudo docker compose pull && sudo docker compose up -d   # Upgrade
 
 - **After recreating or upgrading `vpngateway`,** redeploy every app that goes through it with `sudo docker compose up -d --force-recreate`. Re-running the installer does this for the apps it manages.
 - **Ports of VPN-routed apps** are published in the `vpngateway` stack, not in the app's own stack.
+- **Changing ports:** re-run the installer and answer **Yes** to **Customize ports?**. It updates the links between apps and the Homepage dashboard too. Ports you changed in Dockge are picked up as the current values. qBittorrent has to use the same port inside and outside its container, so change that one through the installer.
 - **Your edits:** re-running the installer rewrites `compose.yaml`. A changed file is first saved as `compose.yaml.bak-<date>`. Your own lines in `.env`, and extra ports and variables on `vpngateway`, are kept.
 - **Deleting a stack in Dockge** removes its whole folder, including the app's settings. Use **Stop** or **Down** if you want to keep them.
 - **qBittorrent login:** change `QBT_USER` / `QBT_PASS` in its `.env` and redeploy. A password changed in the Web UI is reset at the next start. Re-run the installer too, so the other apps get the new login.

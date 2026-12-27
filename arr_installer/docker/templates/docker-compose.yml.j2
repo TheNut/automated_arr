@@ -59,7 +59,7 @@ services:
       - PORT_FORWARD_ONLY=on
 {% endif %}
 {% if qbit_routed %}
-      - 'VPN_PORT_FORWARDING_UP_COMMAND=/bin/sh -c ''wget -O- -nv --retry-connrefused --post-data "json={\"listen_port\":{% raw %}{{PORTS}}{% endraw %},\"random_port\":false,\"upnp\":false}" http://127.0.0.1:{{ registry["qbittorrent"].port }}/api/v2/app/setPreferences 2>/dev/null || true'''
+      - 'VPN_PORT_FORWARDING_UP_COMMAND=/bin/sh -c ''wget -O- -nv --retry-connrefused --post-data "json={\"listen_port\":{% raw %}{{PORTS}}{% endraw %},\"random_port\":false,\"upnp\":false}" http://127.0.0.1:{{ qbit_port }}/api/v2/app/setPreferences 2>/dev/null || true'''
 {% endif %}
 {% endif %}
 {% if vpn.firewall_vpn_input_ports %}
@@ -103,7 +103,7 @@ services:
 {{ net([port_map]) -}}
 {% elif app == "qbittorrent" %}
 {{ lsio() -}}
-{{ "      - WEBUI_PORT=" ~ registry[app].port }}
+{{ "      - WEBUI_PORT=" ~ qbit_port }}
 {% if not routed %}
       - TORRENTING_PORT=6881
 {% endif %}

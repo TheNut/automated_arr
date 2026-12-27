@@ -11,7 +11,7 @@ from rich.table import Table
 
 from arr_installer.constants import VPN_CONTAINER
 from arr_installer.docker.compose import existing_jellyfin_port, jellyfin_url
-from arr_installer.docker.registry import APP_REGISTRY
+from arr_installer.docker.registry import APP_REGISTRY, host_port
 from arr_installer.docker.vpn import read_gluetun_forwarded_port
 from arr_installer.models import StackState
 from arr_installer.system.nas import is_mount_active
@@ -165,7 +165,7 @@ def run_verification(
             warnings.append(vpn_report.note)
 
     own_jellyfin_port = existing_jellyfin_port()
-    ports = {app_id: APP_REGISTRY[app_id].port for app_id in state.apps}
+    ports = {app_id: host_port(state, app_id) for app_id in state.apps}
     if "jellyfin" in ports and own_jellyfin_port:
         ports["jellyfin"] = own_jellyfin_port
 
@@ -244,32 +244,32 @@ def run_verification(
     )
     if "sabnzbd" in state.apps:
         console.print(
-            f"  • Open SABnzbd ([cyan]http://{primary_ip}:8080[/cyan]) to add your Usenet provider (if skipped)."
+            f"  • Open SABnzbd ([cyan]http://{primary_ip}:{ports['sabnzbd']}[/cyan]) to add your Usenet provider (if skipped)."
         )
     if "qbittorrent" in state.apps:
         if state.vpn.routes_app("qbittorrent"):
             console.print(
-                f"  • qBittorrent is running on [cyan]http://{primary_ip}:8005[/cyan] "
+                f"  • qBittorrent is running on [cyan]http://{primary_ip}:{ports['qbittorrent']}[/cyan] "
                 "behind the [bold]VPN gateway[/bold] (verify torrent IP anytime at https://ipleak.net)."
             )
         else:
             console.print(
-                f"  • qBittorrent is running on [cyan]http://{primary_ip}:8005[/cyan] "
-                "(separate from SABnzbd :8080; Auto TMM & hardlinks ready)."
+                f"  • qBittorrent is running on [cyan]http://{primary_ip}:{ports['qbittorrent']}[/cyan] "
+                "(Auto TMM & hardlinks ready)."
             )
     if "homepage" in state.apps:
         console.print(
-            f"  • Open your [bold]Homepage[/bold] dashboard at [cyan]http://{primary_ip}:3000[/cyan] "
+            f"  • Open your [bold]Homepage[/bold] dashboard at [cyan]http://{primary_ip}:{ports['homepage']}[/cyan] "
             "for live *arr queues, library counts, VPN & system stats!"
         )
     if "seerr" in state.apps:
         console.print(
-            f"  • Open [bold]Seerr[/bold] ([cyan]http://{primary_ip}:5055[/cyan]) and sign in with Jellyfin "
+            f"  • Open [bold]Seerr[/bold] ([cyan]http://{primary_ip}:{ports['seerr']}[/cyan]) and sign in with Jellyfin "
             f"(server URL: [bold]{jellyfin_url(primary_ip)}[/bold]) to enable movie/TV requests."
         )
     if "prowlarr" in state.apps:
         console.print(
-            f"  • Open Prowlarr ([cyan]http://{primary_ip}:9696[/cyan]) and add your indexers — "
+            f"  • Open Prowlarr ([cyan]http://{primary_ip}:{ports['prowlarr']}[/cyan]) and add your indexers — "
             "they will automatically sync to Radarr/Sonarr/Lidarr!"
         )
     console.print(

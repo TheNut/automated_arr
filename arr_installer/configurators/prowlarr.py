@@ -222,6 +222,8 @@ def configure_prowlarr(
     admin_creds: tuple[str, str] | None = None,
     indexers: list[IndexerSpec] | None = None,
     app_hosts: dict[str, str] | None = None,
+    app_ports: dict[str, int] | None = None,
+    prowlarr_ports: dict[str, int] | None = None,
     prowlarr_hosts: dict[str, str] | None = None,
     flaresolverr_url: str | None = None,
     console: Console,
@@ -232,7 +234,8 @@ def configure_prowlarr(
 ) -> str:
     """Sync enabled *arr applications into Prowlarr (and remove disabled ones).
 
-    `app_hosts` is how Prowlarr reaches each app; `prowlarr_hosts` is how each app reaches Prowlarr.
+    `app_hosts`/`app_ports` are how Prowlarr reaches each app; `prowlarr_hosts`/`prowlarr_ports`
+    are how each app reaches Prowlarr.
     """
     xml_path = app_config_dir("prowlarr", stacks_dir) / "config.xml"
     if not skip_wait:
@@ -262,8 +265,10 @@ def configure_prowlarr(
             if app_id not in _PROWLARR_APP_SPECS or not app_key:
                 continue
             impl_name, display_name, port = _PROWLARR_APP_SPECS[app_id]
+            port = (app_ports or {}).get(app_id, port)
             app_url = f"http://{(app_hosts or {}).get(app_id, app_id)}:{port}"
-            prowlarr_url = f"http://{(prowlarr_hosts or {}).get(app_id, 'prowlarr')}:9696"
+            own_port = (prowlarr_ports or {}).get(app_id, 9696)
+            prowlarr_url = f"http://{(prowlarr_hosts or {}).get(app_id, 'prowlarr')}:{own_port}"
             existing = next(
                 (a for a in existing_apps if a.get("implementation") == impl_name),
                 None,

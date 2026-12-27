@@ -212,6 +212,8 @@ class StackState:
     render_gid: int | None = None
     video_gid: int | None = None
     docker_gid: int | None = None
+    # Web UI ports that differ from the defaults (app id -> port; "gluetun" is the control server)
+    ports: dict[str, int] = field(default_factory=dict)
     schema_version: int = 1
 
     def to_dict(self) -> dict[str, Any]:
@@ -278,6 +280,7 @@ class StackState:
             render_gid=data.get("render_gid"),
             video_gid=data.get("video_gid"),
             docker_gid=data.get("docker_gid"),
+            ports={str(k): int(v) for k, v in (data.get("ports") or {}).items()},
             schema_version=int(data.get("schema_version", 1)),
         )
 

@@ -129,7 +129,7 @@ def configure_qbittorrent(
 
         console.print(
             "[green]✓[/green] qBittorrent configured "
-            f"(port=[cyan]8005[/cyan], save=[cyan]{save_path}[/cyan], "
+            f"(port=[cyan]{base_url.rsplit(':', 1)[-1]}[/cyan], save=[cyan]{save_path}[/cyan], "
             "Auto TMM=on, categories: movies/tv/music"
             + f", user={username}"
             + ")."

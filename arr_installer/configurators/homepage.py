@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from typing import Any
@@ -10,29 +9,17 @@ from typing import Any
 import yaml
 from rich.console import Console
 
+from arr_installer.configurators.seerr import read_seerr_api_key
 from arr_installer.constants import JELLYFIN_API_KEY_FILE, STACKS_DIR, VPN_CONTAINER, app_config_dir
-from arr_installer.docker.compose import existing_jellyfin_port
-from arr_installer.models import StackState, app_host
+from arr_installer.docker.compose import existing_jellyfin_port, jellyfin_url
+from arr_installer.docker.registry import app_address, host_port
+from arr_installer.models import StackState
 
 
 def _read_optional_text(path: Path) -> str:
     if not path.exists():
         return ""
     return path.read_text(encoding="utf-8", errors="ignore").strip()
-
-
-def _read_seerr_api_key(stacks_dir: Path) -> str:
-    """Return Seerr API key only after its initial Jellyfin setup is completed."""
-    settings_file = app_config_dir("seerr", stacks_dir) / "settings.json"
-    if not settings_file.exists():
-        return ""
-    try:
-        raw = json.loads(settings_file.read_text(encoding="utf-8"))
-        if not raw.get("public", {}).get("initialized", False):
-            return ""
-        return str(raw.get("main", {}).get("apiKey", "")).strip()
-    except (ValueError, OSError):
-        return ""
 
 
 def build_homepage_configs(
@@ -89,12 +76,14 @@ def build_homepage_configs(
     dl_group: list[dict[str, Any]] = []
 
     own_jellyfin_port = existing_jellyfin_port()
-    jellyfin_port = own_jellyfin_port or 8096
-    # A Jellyfin stack the user made isn't on our Docker network, so use the LAN address
-    jellyfin_host = primary_ip if own_jellyfin_port else "jellyfin"
+    jellyfin_port = own_jellyfin_port or host_port(state, "jellyfin")
 
-    def host(app_id: str) -> str:
-        return app_host(state.vpn, "homepage", app_id, primary_ip)
+    def link(app_id: str) -> str:
+        return f"http://{primary_ip}:{host_port(state, app_id)}"
+
+    def internal(app_id: str) -> str:
+        address, port = app_address(state, "homepage", app_id, primary_ip)
+        return f"http://{address}:{port}"
 
     # Media & Requests
     if "jellyfin" in state.apps:
@@ -108,7 +97,7 @@ def build_homepage_configs(
         if jellyfin_api_key:
             entry["widget"] = {
                 "type": "jellyfin",
-                "url": f"http://{jellyfin_host}:{jellyfin_port}",
+                "url": jellyfin_url(primary_ip),
                 "key": jellyfin_api_key,
                 "version": 2,
                 "enableBlocks": True,
@@ -119,7 +108,7 @@ def build_homepage_configs(
     if "seerr" in state.apps:
         entry = {
             "icon": "seerr.png",
-            "href": f"http://{primary_ip}:5055",
+            "href": link("seerr"),
             "description": "Media Requests",
             "server": "my-docker",
             "container": "seerr",
@@ -127,7 +116,7 @@ def build_homepage_configs(
         if seerr_api_key:
             entry["widget"] = {
                 "type": "seerr",
-                "url": "http://seerr:5055",
+                "url": internal("seerr"),
                 "key": seerr_api_key,
             }
         media_group.append({"Seerr": entry})
@@ -135,7 +124,7 @@ def build_homepage_configs(
     if "bazarr" in state.apps:
         entry = {
             "icon": "bazarr.png",
-            "href": f"http://{primary_ip}:6767",
+            "href": link("bazarr"),
             "description": "Subtitles",
             "server": "my-docker",
             "container": "bazarr",
@@ -143,21 +132,21 @@ def build_homepage_configs(
         if bazarr_api_key:
             entry["widget"] = {
                 "type": "bazarr",
-                "url": f"http://{host('bazarr')}:6767",
+                "url": internal("bazarr"),
                 "key": bazarr_api_key,
             }
         media_group.append({"Bazarr": entry})
 
     # Arr Automation
-    for app_id, label, icon, port, desc in (
-        ("radarr", "Radarr", "radarr.png", 7878, "Movies"),
-        ("sonarr", "Sonarr", "sonarr.png", 8989, "TV Shows"),
-        ("lidarr", "Lidarr", "lidarr.png", 8686, "Music"),
+    for app_id, label, icon, desc in (
+        ("radarr", "Radarr", "radarr.png", "Movies"),
+        ("sonarr", "Sonarr", "sonarr.png", "TV Shows"),
+        ("lidarr", "Lidarr", "lidarr.png", "Music"),
     ):
         if app_id in state.apps:
             entry = {
                 "icon": icon,
-                "href": f"http://{primary_ip}:{port}",
+                "href": link(app_id),
                 "description": desc,
                 "server": "my-docker",
                 "container": app_id,
@@ -165,7 +154,7 @@ def build_homepage_configs(
             if arr_api_keys.get(app_id):
                 entry["widget"] = {
                     "type": app_id,
-                    "url": f"http://{host(app_id)}:{port}",
+                    "url": internal(app_id),
                     "key": arr_api_keys[app_id],
                 }
             arr_group.append({label: entry})
@@ -173,7 +162,7 @@ def build_homepage_configs(
     if "prowlarr" in state.apps:
         entry = {
             "icon": "prowlarr.png",
-            "href": f"http://{primary_ip}:9696",
+            "href": link("prowlarr"),
             "description": "Indexers" + (" (via VPN)" if state.vpn.routes_app("prowlarr") else ""),
             "server": "my-docker",
             "container": "prowlarr",
@@ -181,7 +170,7 @@ def build_homepage_configs(
         if arr_api_keys.get("prowlarr"):
             entry["widget"] = {
                 "type": "prowlarr",
-                "url": f"http://{host('prowlarr')}:9696",
+                "url": internal("prowlarr"),
                 "key": arr_api_keys["prowlarr"],
             }
         arr_group.append({"Prowlarr": entry})
@@ -214,7 +203,7 @@ def build_homepage_configs(
     if "sabnzbd" in state.apps:
         entry = {
             "icon": "sabnzbd.png",
-            "href": f"http://{primary_ip}:8080",
+            "href": link("sabnzbd"),
             "description": "Usenet Downloader",
             "server": "my-docker",
             "container": "sabnzbd",
@@ -222,7 +211,7 @@ def build_homepage_configs(
         if sabnzbd_api_key:
             entry["widget"] = {
                 "type": "sabnzbd",
-                "url": f"http://{host('sabnzbd')}:8080",
+                "url": internal("sabnzbd"),
                 "key": sabnzbd_api_key,
             }
         dl_group.append({"SABnzbd": entry})
@@ -230,7 +219,7 @@ def build_homepage_configs(
     if "qbittorrent" in state.apps:
         entry = {
             "icon": "qbittorrent.png",
-            "href": f"http://{primary_ip}:8005",
+            "href": link("qbittorrent"),
             "description": "Torrents" + (" (via Gluetun VPN)" if state.vpn.routes_app("qbittorrent") else ""),
             "server": "my-docker",
             "container": "qbittorrent",
@@ -238,7 +227,7 @@ def build_homepage_configs(
         if qbittorrent_creds and qbittorrent_creds[1]:
             entry["widget"] = {
                 "type": "qbittorrent",
-                "url": f"http://{host('qbittorrent')}:8005",
+                "url": internal("qbittorrent"),
                 "username": qbittorrent_creds[0],
                 "password": qbittorrent_creds[1],
             }
@@ -308,7 +297,7 @@ def configure_homepage(
     hp_dir.mkdir(parents=True, exist_ok=True)
 
     jf_key = _read_optional_text(jellyfin_api_key_file)
-    seerr_key = _read_seerr_api_key(stacks_dir)
+    seerr_key = read_seerr_api_key(stacks_dir)
 
     configs = build_homepage_configs(
         state,
@@ -339,6 +328,6 @@ def configure_homepage(
 
     console.print(
         f"[green]✓[/green] Homepage dashboard configured at "
-        f"[cyan]http://{primary_ip}:3000[/cyan] (live widgets & Docker stats enabled)."
+        f"[cyan]http://{primary_ip}:{host_port(state, 'homepage')}[/cyan] (live widgets & Docker stats enabled)."
     )
     return hp_dir
