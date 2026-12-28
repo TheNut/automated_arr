@@ -81,7 +81,7 @@ services:
       - ./gluetun:/gluetun
     networks:
       - {{ network }}
-{% elif app in ("radarr", "sonarr", "lidarr") %}
+{% elif app in ("radarr", "sonarr", "lidarr", "chaptarr") %}
 {{ lsio() -}}
 {{ "    volumes:" }}
       - ./config:/config

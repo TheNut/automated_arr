@@ -1,4 +1,4 @@
-"""Prowlarr auto-configurator: syncs Radarr, Sonarr, and Lidarr automatically."""
+"""Prowlarr auto-configurator: syncs Radarr, Sonarr, Lidarr and Chaptarr automatically."""
 
 from __future__ import annotations
 
@@ -22,7 +22,18 @@ _PROWLARR_APP_SPECS: dict[str, tuple[str, str, int]] = {
     "radarr": ("Radarr", "Radarr", 7878),
     "sonarr": ("Sonarr", "Sonarr", 8989),
     "lidarr": ("Lidarr", "Lidarr", 8686),
+    # Chaptarr is a Readarr fork, and Prowlarr has no entry of its own for it
+    "chaptarr": ("Readarr", "Chaptarr", 8789),
 }
+
+
+def _is_app(entry: dict[str, Any], app_id: str) -> bool:
+    """True if a Prowlarr application entry belongs to `app_id`."""
+    impl_name, display_name, _ = _PROWLARR_APP_SPECS[app_id]
+    if entry.get("implementation") != impl_name:
+        return False
+    # A real Readarr may be set up as well, so Chaptarr is also recognised by name
+    return app_id != "chaptarr" or str(entry.get("name", "")).lower() == display_name.lower()
 
 
 def _extract_prowlarr_error(resp: httpx.Response) -> str:
@@ -244,6 +255,7 @@ def configure_prowlarr(
 
     api_key = read_arr_api_key(xml_path)
     synced: list[str] = []
+    added_apps = False
 
     with ArrApiClient(base_url, api_key, api_version="v1", client=client) as api:
         if admin_creds and admin_creds[1]:
@@ -255,9 +267,8 @@ def configure_prowlarr(
         for removed_id in removed_apps or []:
             if removed_id not in _PROWLARR_APP_SPECS:
                 continue
-            impl_name, _, _ = _PROWLARR_APP_SPECS[removed_id]
             for existing in existing_apps:
-                if existing.get("implementation") == impl_name:
+                if _is_app(existing, removed_id):
                     api.delete(f"applications/{existing['id']}")
 
         # Upsert each enabled *arr app
@@ -270,7 +281,7 @@ def configure_prowlarr(
             own_port = (prowlarr_ports or {}).get(app_id, 9696)
             prowlarr_url = f"http://{(prowlarr_hosts or {}).get(app_id, 'prowlarr')}:{own_port}"
             existing = next(
-                (a for a in existing_apps if a.get("implementation") == impl_name),
+                (a for a in existing_apps if _is_app(a, app_id)),
                 None,
             )
             if existing is not None:
@@ -305,10 +316,21 @@ def configure_prowlarr(
                 new_fields.append(item)
             payload["fields"] = new_fields
 
-            if existing is not None:
-                api.put(f"applications/{existing['id']}", payload)
-            else:
-                api.post("applications", payload)
+            try:
+                if existing is not None:
+                    api.put(f"applications/{existing['id']}", payload)
+                else:
+                    api.post("applications", payload)
+                    added_apps = True
+            except httpx.HTTPStatusError as exc:
+                if app_id != "chaptarr" or exc.response.status_code != 400:
+                    raise
+                console.print(
+                    f"[yellow]![/yellow] Prowlarr could not connect to {display_name}: "
+                    f"{_extract_prowlarr_error(exc.response)}. Re-run the installer, or add it in "
+                    f"Prowlarr under Settings > Apps as a Readarr app ({app_url})."
+                )
+                continue
             synced.append(display_name)
 
         flaresolverr_tag_id: int | None = None
@@ -323,7 +345,7 @@ def configure_prowlarr(
             console,
             flaresolverr_tag_id=flaresolverr_tag_id,
         )
-        if added_indexers and synced:
+        if synced and (added_indexers or added_apps):
             try:
                 api.post("command", {"name": "ApplicationIndexerSync"})
             except httpx.HTTPError:

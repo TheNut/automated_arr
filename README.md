@@ -9,7 +9,8 @@ Interactive, TRaSH-Guides-compliant `*arr` stack installer, NAS share discoverer
   - **Radarr** (`:7878`) — Movies
   - **Sonarr** (`:8989`) — TV Shows
   - **Lidarr** (`:8686`) — Music
-  - **Prowlarr** (`:9696`) — Central Indexer Manager (auto-synced to Radarr, Sonarr & Lidarr)
+  - **Chaptarr** (`:8789`, beta) — Ebooks and audiobooks (a Readarr fork)
+  - **Prowlarr** (`:9696`) — Central Indexer Manager (auto-synced to Radarr, Sonarr, Lidarr & Chaptarr)
   - **SABnzbd** (`:8080`) — Usenet Downloader
   - **qBittorrent** (`:8005`) — Torrent Downloader (runs cleanly alongside SABnzbd with Auto TMM & TRaSH categories)
   - **Jellyfin** (`:8096`) — Media Server with automatic `/dev/dri` hardware transcoding passthrough
@@ -19,17 +20,22 @@ Interactive, TRaSH-Guides-compliant `*arr` stack installer, NAS share discoverer
   - **FlareSolverr** (`:8191`) — Cloudflare challenge proxy (auto-linked as a Prowlarr indexer proxy with tag `flaresolverr`)
   - **Homepage** (`:3000`) — Auto-wired dashboard with live `*arr`/downloader/Jellyfin widgets, Docker container status, and host/storage stats
 - **Single Unified Login Chosen Upfront**:
-  - Choose one admin username and password at the very start of the wizard — automatically applied across Radarr, Sonarr, Lidarr, Prowlarr, SABnzbd, qBittorrent, and Jellyfin so there's no per-app password setup needed later.
+  - Choose one admin username and password at the very start of the wizard — automatically applied across Radarr, Sonarr, Lidarr, Chaptarr, Prowlarr, SABnzbd, qBittorrent, and Jellyfin so there's no per-app password setup needed later.
 - **Optional Guided Indexer Setup (Prowlarr)**:
-  - Tick popular Usenet indexers (**NZBgeek, NzbPlanet, DrunkenSlug, NZBFinder, DOGnzb, altHUB**, or Custom Newznab) and/or Torrent indexers (**YTS, EZTV, 1337x, Nyaa.si**, or Custom Torznab) right in the wizard — Prowlarr automatically syncs them straight into Radarr, Sonarr, and Lidarr.
+  - Tick popular Usenet indexers (**NZBgeek, NzbPlanet, DrunkenSlug, NZBFinder, DOGnzb, altHUB**, or Custom Newznab) and/or Torrent indexers (**YTS, EZTV, 1337x, Nyaa.si**, or Custom Torznab) right in the wizard — Prowlarr automatically syncs them straight into Radarr, Sonarr, Lidarr and Chaptarr.
 - **Local or Auto-Discovered NAS Storage**:
   - Choose a folder on your server (including a share or merged folder you already mount yourself), **or** enter your NAS IP/hostname to auto-discover both **NFS** (`showmount`) and **SMB/CIFS** (`smbclient`) shares.
   - Configures boot-safe `/etc/fstab` (`x-systemd.automount,_netdev,nofail`), root-only `0600` SMB credentials, and a Docker systemd mount drop-in (`RequiresMountsFor=`) so containers never write to the local SSD if the NAS is offline.
   - When using a NAS with SABnzbd, choose whether to keep SABnzbd's `incomplete` unpack folder on the mini PC's local SSD or on the NAS share.
 - **Full [TRaSH Guides](https://trash-guides.info/) Auto-Configuration**:
-  - Unified `/data` container mount for instant atomic moves and hardlinks (`/data/usenet/{incomplete,complete/{movies,tv,music}}`, `/data/torrents`, `/data/media/{movies,tv,music}`). Already have a library? Enter your own folder names (e.g. `Movie`, `TV`, `downloads`).
+  - Unified `/data` container mount for instant atomic moves and hardlinks (`/data/usenet/{incomplete,complete/{movies,tv,music,books}}`, `/data/torrents`, `/data/media/{movies,tv,music,books,audiobooks}`). Already have a library? Enter your own folder names (e.g. `Movie`, `TV`, `downloads`).
   - Asks which user and group IDs the apps run as, never changes the owner of existing folders, and tests writing and hardlinks as that user before any container is changed.
   - For a partly read-only library, quality upgrades can be turned off. Only newly imported files are renamed; don't use **Rename Files** in Radarr/Sonarr on old titles.
+- **Books (Chaptarr)**
+  - Ebooks and audiobooks each get their own folder. If an `AudioBooks` folder already exists, new audiobooks go to `AudioBooks/Other` unless you enter something else.
+  - Chaptarr scans the folders it's given and adds the authors it finds, but doesn't mark their other books as wanted.
+  - In Prowlarr it appears as a **Readarr** app named `Chaptarr`, because Prowlarr has no entry of its own for it.
+  - If Audiobookshelf is already running, uses the same login (as an administrator), and has the audiobook folder in one of its libraries, Chaptarr is linked to it. An API key named `Chaptarr` is added there; nothing else in Audiobookshelf is changed.
 - **Existing Jellyfin**
   - A Jellyfin stack you made yourself in `/opt/stacks/jellyfin` is kept as it is. Only its port changes, and only if you choose a new one under **Customize ports?**. Homepage is pointed at its port, and so is Seerr if it's already connected to Jellyfin through the server's address.
   - Local SSD config/SQLite storage (`/opt/stacks/<app>/config`).

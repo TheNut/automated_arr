@@ -142,6 +142,7 @@ def build_homepage_configs(
         ("radarr", "Radarr", "radarr.png", "Movies"),
         ("sonarr", "Sonarr", "sonarr.png", "TV Shows"),
         ("lidarr", "Lidarr", "lidarr.png", "Music"),
+        ("chaptarr", "Chaptarr", "chaptarr.png", "Books & Audiobooks"),
     ):
         if app_id in state.apps:
             entry = {
@@ -153,7 +154,8 @@ def build_homepage_configs(
             }
             if arr_api_keys.get(app_id):
                 entry["widget"] = {
-                    "type": app_id,
+                    # Homepage has no Chaptarr widget, but Chaptarr answers like Readarr
+                    "type": "readarr" if app_id == "chaptarr" else app_id,
                     "url": internal(app_id),
                     "key": arr_api_keys[app_id],
                 }

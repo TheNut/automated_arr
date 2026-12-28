@@ -61,6 +61,8 @@ class StorageConfig:
     movies_dir: str = "media/movies"
     tv_dir: str = "media/tv"
     music_dir: str = "media/music"
+    books_dir: str = "media/books"
+    audiobooks_dir: str = "media/audiobooks"
     downloads_dir: str = "torrents/complete"
     # Part of the existing library can't be changed, so replacing old files would fail
     library_readonly: bool = False
@@ -74,7 +76,7 @@ class StorageConfig:
 
     @property
     def standard_layout(self) -> bool:
-        """True if every library folder sits under `media/`, so only that needs mounting."""
+        """True if Jellyfin's and Bazarr's folders sit under `media/`, so only that needs mounting."""
         return all(d.startswith("media/") for d in (self.movies_dir, self.tv_dir, self.music_dir))
 
     @property
@@ -237,6 +239,8 @@ class StackState:
             movies_dir=storage_raw.get("movies_dir", "media/movies"),
             tv_dir=storage_raw.get("tv_dir", "media/tv"),
             music_dir=storage_raw.get("music_dir", "media/music"),
+            books_dir=storage_raw.get("books_dir", "media/books"),
+            audiobooks_dir=storage_raw.get("audiobooks_dir", "media/audiobooks"),
             downloads_dir=storage_raw.get("downloads_dir", "torrents/complete"),
             library_readonly=bool(storage_raw.get("library_readonly", False)),
         )

@@ -11,9 +11,9 @@ import httpx
 def _validation_message(resp: httpx.Response) -> str:
     try:
         body = resp.json()
-        return "; ".join(str(item["errorMessage"]) for item in body) or "HTTP 400"
+        return "; ".join(str(item["errorMessage"]) for item in body) or f"HTTP {resp.status_code}"
     except (ValueError, KeyError, TypeError):
-        return "HTTP 400"
+        return f"HTTP {resp.status_code}"
 
 
 class ArrApiClient:

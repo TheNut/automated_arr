@@ -6,6 +6,7 @@ import ipaddress
 import re
 import socket
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import questionary
@@ -833,6 +834,13 @@ def _validate_folder(value: str) -> bool | str:
     return "Enter a folder inside the media folder, such as Movies or media/movies"
 
 
+def _validate_audiobooks_folder(books: str, value: str) -> bool | str:
+    folder = value.strip().strip("/")
+    if f"{folder}/".startswith(f"{books}/") or f"{books}/".startswith(f"{folder}/"):
+        return "Ebooks and audiobooks need separate folders, not one inside the other"
+    return _validate_folder(value)
+
+
 def _suggest_folder(root: Path, saved: str, default: str, candidates: tuple[str, ...]) -> str:
     """Prefer a saved choice, then a folder that already exists, then the TRaSH default."""
     if saved != default:
@@ -841,12 +849,18 @@ def _suggest_folder(root: Path, saved: str, default: str, candidates: tuple[str,
 
 
 def _prompt_media_folders(storage: StorageConfig, apps: list[str], *, rerun: bool) -> None:
-    """Ask which folders inside the media root hold movies, TV, music and downloads."""
+    """Ask which folders inside the media root hold movies, TV, music, books and downloads."""
     root = Path(storage.media_root)
+    # New audiobooks get their own subfolder, so an existing collection stays as it is
+    audiobooks = [
+        f"{name}/Other" for name in ("AudioBooks", "Audiobooks", "audiobooks") if (root / name).is_dir()
+    ]
     questions = (
         ("radarr", "movies_dir", "movies", ("Movies", "Movie", "movies", "movie")),
         ("sonarr", "tv_dir", "TV series", ("TV", "Tv", "tv", "Shows", "Series")),
         ("lidarr", "music_dir", "music", ("Music", "music")),
+        ("chaptarr", "books_dir", "ebooks", ("Books", "books", "Ebooks", "eBooks", "ebooks")),
+        ("chaptarr", "audiobooks_dir", "new audiobooks", ()),
         ("qbittorrent", "downloads_dir", "torrent downloads", ("downloads", "Downloads")),
     )
     defaults = StorageConfig()
@@ -854,13 +868,19 @@ def _prompt_media_folders(storage: StorageConfig, apps: list[str], *, rerun: boo
     for app, attribute, label, candidates in questions:
         if app not in apps:
             continue
+        default = _suggest_folder(
+            root, getattr(storage, attribute), getattr(defaults, attribute), candidates
+        )
+        validate = _validate_folder
+        if attribute == "audiobooks_dir":
+            if default == defaults.audiobooks_dir and audiobooks and not (root / default).is_dir():
+                default = audiobooks[0]
+            validate = partial(_validate_audiobooks_folder, storage.books_dir)
         answer = _ask(
             questionary.text(
                 f"Folder for {label}, inside {root}:",
-                default=_suggest_folder(
-                    root, getattr(storage, attribute), getattr(defaults, attribute), candidates
-                ),
-                validate=_validate_folder,
+                default=default,
+                validate=validate,
                 style=_STYLE,
             )
         )
@@ -1048,6 +1068,7 @@ def _render_summary(
         "radarr": ("Movies", state.storage.movies_dir),
         "sonarr": ("TV", state.storage.tv_dir),
         "lidarr": ("Music", state.storage.music_dir),
+        "chaptarr": ("Ebooks", f"{state.storage.books_dir}, Audiobooks={state.storage.audiobooks_dir}"),
         "qbittorrent": ("Downloads", state.storage.downloads_dir),
     }
     used = [f"{label}={folder}" for app, (label, folder) in folders.items() if app in state.apps]
@@ -1124,7 +1145,7 @@ def _prompt_indexers(apps: list[str], secrets: RuntimeSecrets) -> None:
     add_idx = _ask(
         questionary.confirm(
             "Configure Usenet / Torrent indexers in Prowlarr now? "
-            "(Auto-syncs to Radarr, Sonarr & Lidarr)",
+            "(Auto-syncs to Radarr, Sonarr, Lidarr & Chaptarr)",
             default=False,
             style=_STYLE,
         )
@@ -1236,6 +1257,7 @@ def _prompt_unified_credentials(
         "radarr",
         "sonarr",
         "lidarr",
+        "chaptarr",
         "prowlarr",
         "bazarr",
         "sabnzbd",
@@ -1341,7 +1363,15 @@ def run_wizard(
     # 5. Storage & NAS discovery
     storage = _prompt_storage(existing, apps, secrets, console)
     if existing:
-        for name in ("movies_dir", "tv_dir", "music_dir", "downloads_dir", "library_readonly"):
+        for name in (
+            "movies_dir",
+            "tv_dir",
+            "music_dir",
+            "books_dir",
+            "audiobooks_dir",
+            "downloads_dir",
+            "library_readonly",
+        ):
             setattr(storage, name, getattr(existing.storage, name))
     _prompt_media_folders(storage, apps, rerun=existing is not None)
     puid, pgid = _prompt_owner_ids(existing, storage, sys_info)

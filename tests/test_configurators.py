@@ -70,6 +70,7 @@ def test_sabnzbd_configurator(tmp_path: Path) -> None:
         "movies": "/data/usenet/complete/movies",
         "tv": "/data/usenet/complete/tv",
         "music": "/data/usenet/complete/music",
+        "books": "/data/usenet/complete/books",
     }
 
 
@@ -367,6 +368,7 @@ def test_qbittorrent_configurator() -> None:
         "movies": "/data/torrents/complete/movies",
         "tv": "/data/torrents/complete/tv",
         "music": "/data/torrents/complete/music",
+        "books": "/data/torrents/complete/books",
     }
 
 

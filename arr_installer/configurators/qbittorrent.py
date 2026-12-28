@@ -99,7 +99,7 @@ def configure_qbittorrent(
         )
         pref_resp.raise_for_status()
 
-        # Upsert TRaSH categories for movies, tv, and music
+        # Upsert TRaSH categories for movies, tv, music and books
         cats_resp = http.get(
             f"{base_url}/api/v2/torrents/categories",
             headers=_qbt_headers(base_url),
@@ -111,6 +111,7 @@ def configure_qbittorrent(
             "movies": f"{save_path}/movies",
             "tv": f"{save_path}/tv",
             "music": f"{save_path}/music",
+            "books": f"{save_path}/books",
         }
         for cat_name, cat_path in desired_cats.items():
             endpoint = (
@@ -130,7 +131,7 @@ def configure_qbittorrent(
         console.print(
             "[green]✓[/green] qBittorrent configured "
             f"(port=[cyan]{base_url.rsplit(':', 1)[-1]}[/cyan], save=[cyan]{save_path}[/cyan], "
-            "Auto TMM=on, categories: movies/tv/music"
+            "Auto TMM=on, categories: movies/tv/music/books"
             + f", user={username}"
             + ")."
         )

@@ -57,10 +57,21 @@ APP_REGISTRY: dict[str, AppDefinition] = {
         health_path="/ping",
         internal_url="http://lidarr:8686",
     ),
+    "chaptarr": AppDefinition(
+        id="chaptarr",
+        name="Chaptarr",
+        description="Ebook & audiobook manager & downloader automation (beta)",
+        image="chaptarr/chaptarr:latest",
+        port=8789,
+        default_selected=False,
+        category="arr",
+        health_path="/ping",
+        internal_url="http://chaptarr:8789",
+    ),
     "prowlarr": AppDefinition(
         id="prowlarr",
         name="Prowlarr",
-        description="Central indexer manager syncing to Radarr, Sonarr & Lidarr",
+        description="Central indexer manager syncing to Radarr, Sonarr, Lidarr & Chaptarr",
         image="lscr.io/linuxserver/prowlarr:latest",
         port=9696,
         default_selected=True,
@@ -178,6 +189,7 @@ VPN_ROUTABLE_APPS: list[str] = [
     "radarr",
     "sonarr",
     "lidarr",
+    "chaptarr",
     "bazarr",
 ]
 

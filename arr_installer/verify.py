@@ -270,7 +270,7 @@ def run_verification(
     if "prowlarr" in state.apps:
         console.print(
             f"  • Open Prowlarr ([cyan]http://{primary_ip}:{ports['prowlarr']}[/cyan]) and add your indexers — "
-            "they will automatically sync to Radarr/Sonarr/Lidarr!"
+            "they will automatically sync to Radarr/Sonarr/Lidarr/Chaptarr!"
         )
     console.print(
         "  • Re-run [bold]sudo ./install.sh[/bold] anytime to add/remove apps, toggle Gluetun VPN, or migrate Local ↔ NAS storage."

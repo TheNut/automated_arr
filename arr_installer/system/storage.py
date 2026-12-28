@@ -43,10 +43,13 @@ def media_subdirs(state: StackState) -> list[str]:
         ("radarr", storage.movies_dir, "movies"),
         ("sonarr", storage.tv_dir, "tv"),
         ("lidarr", storage.music_dir, "music"),
+        ("chaptarr", storage.books_dir, "books"),
+        ("chaptarr", storage.audiobooks_dir, "books"),
     ):
         if app in apps:
             dirs.append(folder)
-            categories.append(category)
+            if category not in categories:
+                categories.append(category)
     if "qbittorrent" in apps:
         dirs += [storage.downloads_dir, storage.incomplete_dir]
         dirs += [f"{storage.downloads_dir}/{c}" for c in categories]
@@ -146,6 +149,8 @@ def access_pairs(state: StackState) -> list[tuple[Path, Path]]:
             ("radarr", storage.movies_dir),
             ("sonarr", storage.tv_dir),
             ("lidarr", storage.music_dir),
+            ("chaptarr", storage.books_dir),
+            ("chaptarr", storage.audiobooks_dir),
         )
         if app in state.apps
     ]

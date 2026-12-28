@@ -10,8 +10,10 @@ from pathlib import Path
 
 from rich.console import Console
 
+from arr_installer.configurators.audiobookshelf import find_audiobookshelf, link_audiobookshelf
 from arr_installer.configurators.base import wait_for_http
 from arr_installer.configurators.bazarr import configure_bazarr
+from arr_installer.configurators.chaptarr import configure_chaptarr
 from arr_installer.configurators.homepage import configure_homepage
 from arr_installer.configurators.jellyfin import configure_jellyfin
 from arr_installer.configurators.lidarr import configure_lidarr
@@ -351,6 +353,43 @@ def execute_deployment(
             admin_creds=admin_creds,
             console=console,
         )
+
+    if "chaptarr" in state.apps:
+        try:
+            arr_keys["chaptarr"] = configure_chaptarr(
+                sabnzbd_api_key=sab_key,
+                qbittorrent_creds=qbit_creds,
+                qbittorrent_host=host("chaptarr", "qbittorrent"),
+                sabnzbd_host=host("chaptarr", "sabnzbd"),
+                qbittorrent_port=port("chaptarr", "qbittorrent"),
+                sabnzbd_port=port("chaptarr", "sabnzbd"),
+                base_url=local_url("chaptarr"),
+                books_folder=f"/data/{state.storage.books_dir}",
+                audiobooks_folder=f"/data/{state.storage.audiobooks_dir}",
+                library_readonly=state.storage.library_readonly,
+                admin_creds=admin_creds,
+                console=console,
+            )
+        except Exception as exc:  # beta software: never let it stop the other apps
+            console.print(
+                f"[yellow]![/yellow] Chaptarr was skipped: {exc}. Check `docker logs chaptarr`, "
+                "then re-run the installer."
+            )
+        abs_server = find_audiobookshelf() if "chaptarr" in arr_keys else None
+        if abs_server:
+            link_audiobookshelf(
+                abs_server,
+                chaptarr_url=local_url("chaptarr"),
+                chaptarr_api_key=arr_keys["chaptarr"],
+                lan_ip=sys_info.primary_ip,
+                media_root=state.storage.media_root,
+                folders={
+                    "ebook": state.storage.books_dir,
+                    "audiobook": state.storage.audiobooks_dir,
+                },
+                login=admin_creds,
+                console=console,
+            )
 
     if "flaresolverr" in state.apps:
         wait_for_http(f"{local_url('flaresolverr')}/health", timeout=60.0)

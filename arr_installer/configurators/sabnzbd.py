@@ -68,6 +68,7 @@ def configure_sabnzbd(
         ("movies", "/data/usenet/complete/movies"),
         ("tv", "/data/usenet/complete/tv"),
         ("music", "/data/usenet/complete/music"),
+        ("books", "/data/usenet/complete/books"),
     ]
 
     own_client = client is None
@@ -131,7 +132,7 @@ def configure_sabnzbd(
         console.print(
             "[green]✓[/green] SABnzbd configured "
             f"(incomplete=[cyan]{state.storage.sabnzbd_download_dir_container}[/cyan], "
-            "complete=[cyan]/data/usenet/complete[/cyan], categories: movies/tv/music"
+            "complete=[cyan]/data/usenet/complete[/cyan], categories: movies/tv/music/books"
             + (f", server=[cyan]{secrets.usenet_host}[/cyan]" if secrets.usenet_host else "")
             + ")."
         )
