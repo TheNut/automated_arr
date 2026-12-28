@@ -23,6 +23,20 @@ def read_bazarr_api_key(config_yaml: Path) -> str:
     return key
 
 
+def allowed_host_header(config_yaml: Path) -> dict[str, str]:
+    """Return the Host header to send if Bazarr only answers to a list of host names.
+
+    Bazarr answers 400 to any other name, including the 127.0.0.1 this script connects to.
+    The list itself is left as the user set it.
+    """
+    general = (yaml.safe_load(config_yaml.read_text(encoding="utf-8")) or {}).get("general") or {}
+    names = [str(n).strip().lstrip(".") for n in general.get("allowed_hosts") or []]
+    names = [n for n in names if n]
+    if not names or "*" in names or "127.0.0.1" in names:
+        return {}
+    return {"Host": names[0]}
+
+
 def configure_bazarr(
     *,
     radarr_api_key: str | None = None,
@@ -45,7 +59,7 @@ def configure_bazarr(
         wait_for_http(f"{base_url}/", timeout=120.0)
 
     api_key = read_bazarr_api_key(cfg_path)
-    headers = {"X-API-KEY": api_key}
+    headers = {"X-API-KEY": api_key, **allowed_host_header(cfg_path)}
 
     form: dict[str, Any] = {}
     linked: list[str] = []
@@ -86,15 +100,20 @@ def configure_bazarr(
         )
 
     own_client = client is None
-    http = client or httpx.Client(timeout=20.0)
+    http = client or httpx.Client(timeout=60.0)
     try:
         if form:
-            resp = http.post(
-                f"{base_url}/api/system/settings",
-                headers=headers,
-                data=form,
-            )
-            resp.raise_for_status()
+            try:
+                resp = http.post(f"{base_url}/api/system/settings", headers=headers, data=form)
+                error = f"HTTP {resp.status_code}: {resp.text.strip()[:200]}" if resp.is_error else ""
+            except httpx.HTTPError as exc:
+                error = str(exc) or type(exc).__name__
+            if error:
+                console.print(
+                    f"[yellow]![/yellow] Bazarr didn't accept its settings ({error}). Connect Radarr and "
+                    "Sonarr in Bazarr's own settings, or re-run the installer."
+                )
+                return api_key
     finally:
         if own_client:
             http.close()

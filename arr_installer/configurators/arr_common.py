@@ -185,6 +185,11 @@ class ArrApiClient:
                 if exc.response.status_code != 400:
                     raise
                 error = _validation_message(exc.response)
+            if "remove torrents" in error:  # a qBittorrent setting, so waiting won't help
+                return (
+                    f"{error}. In qBittorrent, go to Options > BitTorrent > Seeding Limits and change "
+                    "'Remove torrent' to 'Stop torrent'"
+                )
             if attempt < 2:
                 time.sleep(5)
         return error

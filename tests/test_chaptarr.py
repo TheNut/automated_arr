@@ -42,7 +42,8 @@ def _config(root: Path, app: str) -> None:
 class FakeChaptarr:
     """Applies the rules found in Chaptarr's own source code."""
 
-    def __init__(self) -> None:
+    def __init__(self, config_xml: Path | None = None) -> None:
+        self.key, self.config_xml = "ckey", config_xml
         self.data: dict[str, list[dict]] = {
             "rootfolder": [],
             "notification": [],
@@ -65,13 +66,18 @@ class FakeChaptarr:
         self.order: list[str] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        assert request.headers["X-Api-Key"] == "ckey"
+        if request.headers["X-Api-Key"] != self.key:
+            return httpx.Response(401)
         parts = request.url.path.removeprefix("/api/v1/").split("/")
         body = json.loads(request.content) if request.content else None
         name = parts[0]
         if name == "config":
             if request.method == "PUT":
+                first_login = parts[1] == "host" and self.config["host"]["authenticationMethod"] == "none"
                 self.config[parts[1]] = body
+                if first_login and self.config_xml:  # the real app replaces its key here
+                    self.key = "newkey"
+                    self.config_xml.write_text("<Config><ApiKey>newkey</ApiKey></Config>")
             return httpx.Response(200, json=self.config[parts[1]])
         if parts[-1] == "schema":
             fields = {
@@ -125,10 +131,10 @@ def _configure(root: Path, fake, console: Console = QUIET, **extra) -> str:
 
 def test_configures_everything_once(tmp_path: Path) -> None:
     _config(tmp_path, "chaptarr")
-    fake = FakeChaptarr()
+    fake = FakeChaptarr(tmp_path / "chaptarr/config/config.xml")
     console, out = _console()
     for _ in range(2):  # a re-run must not add anything twice
-        assert _configure(tmp_path, fake, console, library_readonly=True) == "ckey"
+        assert _configure(tmp_path, fake, console, library_readonly=True) == "newkey"
     assert "[!]" not in out.getvalue() and "didn't accept" not in out.getvalue(), out.getvalue()
     assert [(r["path"], r["folderType"]) for r in fake.data["rootfolder"]] == [
         ("/data/Books", 2),
@@ -348,3 +354,18 @@ def test_unused_key_is_removed_if_chaptarr_refuses() -> None:
 
     linked, output = _link(Refusing(), abs_fake)
     assert not linked and "Unable to connect" in output and not abs_fake.keys
+
+
+def test_qbittorrent_that_removes_torrents_is_explained(tmp_path: Path) -> None:
+    _config(tmp_path, "chaptarr")
+    fake = FakeChaptarr()
+
+    def refusing(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and b"QBittorrent" in request.content:
+            message = "qBittorrent is configured to remove torrents when they reach their Share Ratio Limit"
+            return httpx.Response(400, json=[{"errorMessage": message}])
+        return fake(request)
+
+    console, out = _console()
+    _configure(tmp_path, refusing, console)
+    assert "Seeding Limits" in out.getvalue()

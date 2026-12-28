@@ -94,6 +94,7 @@ def configure_chaptarr(
         wait_for_http(f"{base_url}/ping", timeout=180.0)
 
     api_key = read_arr_api_key(xml_path)
+    login = admin_creds if admin_creds and admin_creds[1] else None
     problems: list[str] = []
 
     def step(label: str, action: Callable[[], Any]) -> None:
@@ -106,9 +107,13 @@ def configure_chaptarr(
         if isinstance(error, str):
             problems.append(f"{label}: {error}")
 
+    if login:
+        with ArrApiClient(base_url, api_key, api_version="v1", client=client) as api:
+            step("Web login", lambda: api.configure_host_auth(*login))
+        # Chaptarr replaces its API key the first time a login is set
+        api_key = read_arr_api_key(xml_path)
+
     with ArrApiClient(base_url, api_key, api_version="v1", client=client) as api:
-        if admin_creds and admin_creds[1]:
-            step("Web login", lambda: api.configure_host_auth(*admin_creds))
         # Set before the folders are added, because adding one starts a scan
         step(
             "Hardlink settings",
