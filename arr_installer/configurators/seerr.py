@@ -1,4 +1,4 @@
-"""Keep Seerr's saved Jellyfin address in step with Jellyfin's port."""
+"""Keep Seerr's (or its fork SeerrNG's) saved Jellyfin address in step with Jellyfin's port."""
 
 from __future__ import annotations
 
@@ -10,11 +10,12 @@ import httpx
 from rich.console import Console
 
 from arr_installer.constants import STACKS_DIR, app_config_dir
+from arr_installer.docker.registry import APP_REGISTRY
 
 
-def read_seerr_api_key(stacks_dir: Path = STACKS_DIR) -> str:
+def read_seerr_api_key(stacks_dir: Path = STACKS_DIR, app: str = "seerr") -> str:
     """Return Seerr API key only after its initial Jellyfin setup is completed."""
-    settings_file = app_config_dir("seerr", stacks_dir) / "settings.json"
+    settings_file = app_config_dir(app, stacks_dir) / "settings.json"
     if not settings_file.exists():
         return ""
     try:
@@ -35,13 +36,15 @@ def update_seerr_jellyfin_port(
     stacks_dir: Path = STACKS_DIR,
     client: httpx.Client | None = None,
     attempts: int = 12,
+    app: str = "seerr",
 ) -> bool:
     """Point Seerr at Jellyfin's current port. Returns True if it was changed.
 
     Only touches a connection that goes through this server's own address. Seerr tests the new
     address before saving it, so a failure leaves the old setting in place.
     """
-    api_key = read_seerr_api_key(stacks_dir)
+    name = APP_REGISTRY[app].name
+    api_key = read_seerr_api_key(stacks_dir, app)
     if not api_key:
         return False  # not connected to Jellyfin yet
 
@@ -54,7 +57,7 @@ def update_seerr_jellyfin_port(
         resp.raise_for_status()
         current = resp.json()
         host, old_port = str(current.get("ip", "")), current.get("port")
-        if host.lower() not in server_names or old_port == jellyfin_port:
+        if host.lower() not in server_names or str(old_port) == str(jellyfin_port):
             return False
 
         payload = {
@@ -73,7 +76,7 @@ def update_seerr_jellyfin_port(
             resp = http.post(url, json=payload, headers=headers)
             if resp.is_success:
                 console.print(
-                    f"[green]✓[/green] Seerr now uses Jellyfin on port [cyan]{jellyfin_port}[/cyan] "
+                    f"[green]✓[/green] {name} now uses Jellyfin on port [cyan]{jellyfin_port}[/cyan] "
                     f"(was {old_port})."
                 )
                 return True
@@ -86,7 +89,7 @@ def update_seerr_jellyfin_port(
         if own_client:
             http.close()
     console.print(
-        f"[yellow]![/yellow] Could not update Jellyfin's address in Seerr ({reason}). "
-        f"Set the port to {jellyfin_port} under Settings > Jellyfin in Seerr."
+        f"[yellow]![/yellow] Could not update Jellyfin's address in {name} ({reason}). "
+        f"Set the port to {jellyfin_port} under Settings > Jellyfin in {name}."
     )
     return False

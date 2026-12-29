@@ -179,7 +179,7 @@ def test_container_conflicts(monkeypatch, tmp_path: Path) -> None:
 @pytest.mark.parametrize("routed", [[], ["qbittorrent"], ["qbittorrent", "prowlarr", "flaresolverr", "sabnzbd", "radarr", "sonarr", "lidarr", "bazarr"]])
 def test_docker_compose_accepts_every_stack(tmp_path: Path, routed: list[str]) -> None:
     vpn = _pia(routed_apps=routed, port_forwarding=True) if routed else VpnConfig()
-    state = StackState(apps=list(APP_ORDER), vpn=vpn, render_gid=990, docker_gid=980)
+    state = StackState(apps=list(APP_ORDER), ports={"seerrng": 5056}, vpn=vpn, render_gid=990, docker_gid=980)
     _write(
         state,
         tmp_path,

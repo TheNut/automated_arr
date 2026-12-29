@@ -151,7 +151,7 @@ services:
       - ./config:/config
       - ${MEDIA_ROOT}{{ "/media:/data/media" if standard_layout else ":/data" }}
 {{ net([port_map]) -}}
-{% elif app == "seerr" %}
+{% elif app in ("seerr", "seerrng") %}
     init: true
     user: "${PUID}:${PGID}"
     environment:

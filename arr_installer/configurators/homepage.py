@@ -12,7 +12,7 @@ from rich.console import Console
 from arr_installer.configurators.seerr import read_seerr_api_key
 from arr_installer.constants import JELLYFIN_API_KEY_FILE, STACKS_DIR, VPN_CONTAINER, app_config_dir
 from arr_installer.docker.compose import existing_jellyfin_port, jellyfin_url
-from arr_installer.docker.registry import app_address, host_port
+from arr_installer.docker.registry import APP_REGISTRY, app_address, host_port
 from arr_installer.models import StackState
 
 
@@ -105,21 +105,21 @@ def build_homepage_configs(
             }
         media_group.append({"Jellyfin": entry})
 
-    if "seerr" in state.apps:
+    for seerr in (a for a in ("seerr", "seerrng") if a in state.apps):
         entry = {
             "icon": "seerr.png",
-            "href": link("seerr"),
+            "href": link(seerr),
             "description": "Media Requests",
             "server": "my-docker",
-            "container": "seerr",
+            "container": seerr,
         }
         if seerr_api_key:
             entry["widget"] = {
                 "type": "seerr",
-                "url": internal("seerr"),
+                "url": internal(seerr),
                 "key": seerr_api_key,
             }
-        media_group.append({"Seerr": entry})
+        media_group.append({APP_REGISTRY[seerr].name: entry})
 
     if "bazarr" in state.apps:
         entry = {
@@ -299,7 +299,7 @@ def configure_homepage(
     hp_dir.mkdir(parents=True, exist_ok=True)
 
     jf_key = _read_optional_text(jellyfin_api_key_file)
-    seerr_key = read_seerr_api_key(stacks_dir)
+    seerr_key = read_seerr_api_key(stacks_dir, "seerrng" if "seerrng" in state.apps else "seerr")
 
     configs = build_homepage_configs(
         state,

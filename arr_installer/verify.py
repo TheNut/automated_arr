@@ -9,6 +9,7 @@ import httpx
 from rich.console import Console
 from rich.table import Table
 
+from arr_installer.configurators.seerr import read_seerr_api_key
 from arr_installer.constants import VPN_CONTAINER
 from arr_installer.docker.compose import existing_jellyfin_port, jellyfin_url
 from arr_installer.docker.registry import APP_REGISTRY, host_port
@@ -266,6 +267,12 @@ def run_verification(
         console.print(
             f"  • Open [bold]Seerr[/bold] ([cyan]http://{primary_ip}:{ports['seerr']}[/cyan]) and sign in with Jellyfin "
             f"(server URL: [bold]{jellyfin_url(primary_ip)}[/bold]) to enable movie/TV requests."
+        )
+    if "seerrng" in state.apps and not read_seerr_api_key(app="seerrng"):
+        console.print(
+            f"  • Open [bold]SeerrNG[/bold] ([cyan]http://{primary_ip}:{ports['seerrng']}[/cyan]), sign in with "
+            f"Jellyfin (server URL: [bold]{jellyfin_url(primary_ip)}[/bold]) and finish its setup page. "
+            "Skip the services step, then re-run this installer to connect your apps."
         )
     if "prowlarr" in state.apps:
         console.print(

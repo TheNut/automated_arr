@@ -23,6 +23,7 @@ from arr_installer.configurators.radarr import configure_radarr
 from arr_installer.configurators.recyclarr import configure_recyclarr
 from arr_installer.configurators.sabnzbd import configure_sabnzbd
 from arr_installer.configurators.seerr import update_seerr_jellyfin_port
+from arr_installer.configurators.seerrng import connect_seerrng
 from arr_installer.configurators.sonarr import configure_sonarr
 from arr_installer.constants import LEGACY_CONFIG_DIR, STACKS_DIR
 from arr_installer.docker.compose import (
@@ -461,6 +462,33 @@ def execute_deployment(
                 server_names={sys_info.primary_ip, sys_info.hostname.lower()},
                 base_url=local_url("seerr"),
                 console=console,
+            )
+
+    if "seerrng" in state.apps:
+        try:
+            # The first start also creates its database
+            wait_for_http(f"{local_url('seerrng')}/api/v1/status", timeout=180.0)
+            if "jellyfin" in state.apps:
+                update_seerr_jellyfin_port(
+                    jellyfin_port=own_jellyfin_port or host_port(state, "jellyfin"),
+                    server_names={sys_info.primary_ip, sys_info.hostname.lower()},
+                    base_url=local_url("seerrng"),
+                    console=console,
+                    app="seerrng",
+                )
+            connect_seerrng(
+                state,
+                arr_api_keys=arr_keys,
+                lan_ip=sys_info.primary_ip,
+                base_url=local_url("seerrng"),
+                abs_server=find_audiobookshelf(),
+                login=admin_creds,
+                console=console,
+            )
+        except Exception as exc:  # it changes quickly, so never let it stop the install
+            console.print(
+                f"[yellow]![/yellow] SeerrNG was skipped: {exc}. Check `docker logs seerrng`, "
+                "then re-run the installer."
             )
 
     if "homepage" in state.apps:

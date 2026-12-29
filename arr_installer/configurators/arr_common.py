@@ -11,6 +11,8 @@ import httpx
 def _validation_message(resp: httpx.Response) -> str:
     try:
         body = resp.json()
+        if isinstance(body, dict):  # SeerrNG
+            return str(body["message"])
         return "; ".join(str(item["errorMessage"]) for item in body) or f"HTTP {resp.status_code}"
     except (ValueError, KeyError, TypeError):
         return f"HTTP {resp.status_code}"

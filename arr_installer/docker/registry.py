@@ -145,6 +145,17 @@ APP_REGISTRY: dict[str, AppDefinition] = {
         health_path="/api/v1/status",
         internal_url="http://seerr:5055",
     ),
+    "seerrng": AppDefinition(
+        id="seerrng",
+        name="SeerrNG",
+        description="Seerr fork that adds music, ebook & audiobook requests (use instead of Seerr)",
+        image="ghcr.io/snapetech-org/seerrng:latest",
+        port=5055,
+        default_selected=False,
+        category="player",
+        health_path="/api/v1/status",
+        internal_url="http://seerrng:5055",
+    ),
     "flaresolverr": AppDefinition(
         id="flaresolverr",
         name="FlareSolverr",
@@ -180,7 +191,7 @@ APP_REGISTRY: dict[str, AppDefinition] = {
     ),
 }
 
-# Apps that can use the VPN gateway. Jellyfin, Seerr, Homepage and Recyclarr stay on the normal network.
+# Apps that can use the VPN gateway. Jellyfin, Seerr, SeerrNG, Homepage and Recyclarr stay on the normal network.
 VPN_ROUTABLE_APPS: list[str] = [
     "qbittorrent",
     "prowlarr",

@@ -17,6 +17,7 @@ Interactive, TRaSH-Guides-compliant `*arr` stack installer, NAS share discoverer
   - **Recyclarr** (daily cron) — Official TRaSH Guides Quality Profiles & Custom Formats sync for Radarr & Sonarr
   - **Bazarr** (`:6767`) — Automatic subtitle downloader (auto-linked to Radarr, Sonarr & unified login)
   - **Seerr** (`:5055`) — Netflix-style media request portal (official Jellyseerr successor) for Jellyfin, Radarr & Sonarr
+  - **SeerrNG** (`:5055`) — A Seerr fork that also takes music, ebook and audiobook requests (choose this or Seerr)
   - **FlareSolverr** (`:8191`) — Cloudflare challenge proxy (auto-linked as a Prowlarr indexer proxy with tag `flaresolverr`)
   - **Homepage** (`:3000`) — Auto-wired dashboard with live `*arr`/downloader/Jellyfin widgets, Docker container status, and host/storage stats
 - **Single Unified Login Chosen Upfront**:
@@ -36,6 +37,12 @@ Interactive, TRaSH-Guides-compliant `*arr` stack installer, NAS share discoverer
   - Chaptarr scans the folders it's given and adds the authors it finds, but doesn't mark their other books as wanted.
   - In Prowlarr it appears as a **Readarr** app named `Chaptarr`, because Prowlarr has no entry of its own for it.
   - If Audiobookshelf is already running, uses the same login (as an administrator), and has the audiobook folder in one of its libraries, Chaptarr is linked to it. An API key named `Chaptarr` is added there; nothing else in Audiobookshelf is changed.
+- **SeerrNG instead of Seerr**
+  - Untick Seerr and tick SeerrNG. It takes over Seerr's port, and Seerr's folder is kept unless you choose to delete it, so you can switch back.
+  - Nothing is copied from Seerr: requests, users and settings start fresh. Movies and shows already in Radarr and Sonarr aren't affected.
+  - The first run installs it. Sign in with Jellyfin, finish its setup page (skip the services step), then re-run the installer to connect Radarr, Sonarr, Lidarr, Chaptarr and Audiobookshelf.
+  - Connections you add yourself in SeerrNG are left alone.
+  - Comics and magazines need other apps that this installer doesn't set up.
 - **Existing Jellyfin**
   - A Jellyfin stack you made yourself in `/opt/stacks/jellyfin` is kept as it is. Only its port changes, and only if you choose a new one under **Customize ports?**. Homepage is pointed at its port, and so is Seerr if it's already connected to Jellyfin through the server's address.
   - Local SSD config/SQLite storage (`/opt/stacks/<app>/config`).

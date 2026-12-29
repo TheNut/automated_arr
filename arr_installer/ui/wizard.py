@@ -134,6 +134,12 @@ def _prompt_vpn_mode(existing: StackState | None) -> bool:
     return mode == "vpn"
 
 
+def _validate_apps(apps: list[str]) -> bool | str:
+    if "seerr" in apps and "seerrng" in apps:
+        return "Choose either Seerr or SeerrNG, not both"
+    return True
+
+
 def _prompt_apps(existing: StackState | None, *, vpn_enabled: bool = False) -> list[str]:
     selected_defaults = set(existing.apps) if existing else None
     choices: list[Choice] = []
@@ -158,6 +164,7 @@ def _prompt_apps(existing: StackState | None, *, vpn_enabled: bool = False) -> l
                 "Select the programs to install:",
                 choices=choices,
                 instruction="(↑/↓ move, SPACE to tick [✓] / untick [ ], ENTER to confirm)",
+                validate=_validate_apps,
                 style=_STYLE,
             )
         )
@@ -927,12 +934,19 @@ def _prompt_ports(
     trial = StackState(apps=[a for a in labels if a != "gluetun"], vpn=vpn)
     defaults = {app: host_port(trial, app) for app in labels}
     installed = {app: port for app in labels if (port := current_port(app))}
+    # Apps being removed are stopped before the new ones start
+    leaving = [app for app in (existing.apps if existing else []) if app not in apps]
+    freed = {current_port(app) for app in leaving}
+    inherited: dict[str, int] = {}
+    for new, old in (("seerrng", "seerr"), ("seerr", "seerrng")):
+        if new in apps and old in leaving and new not in installed and (port := current_port(old)):
+            inherited[new] = port  # one replaces the other, so its address stays the same
     # What is in place now wins, so changes made in Dockge are kept
-    ports = defaults | (existing.ports if existing else {}) | installed
+    ports = defaults | (existing.ports if existing else {}) | inherited | installed
     ports = {app: ports[app] for app in labels}
 
     def problem(app: str, port: int) -> str | None:
-        if port not in installed.values() and _port_in_use(port):
+        if port not in installed.values() and port not in freed and _port_in_use(port):
             return f"Port {port} is already used by something else on this server"
         trial.ports = ports | {app: port}
         return port_error(trial, reserved=reserved)
