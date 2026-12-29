@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import socket
 import struct
 import threading
@@ -74,3 +75,12 @@ def test_dead_and_slow_dns_servers_come_first() -> None:
         compare="1.1.1.1",
     )
     assert [f[1].split()[2] for f in sorted(report.findings, reverse=True)] == ["10.1.0.2", "10.1.0.3"]
+
+
+def test_results_are_open_to_the_group_only(tmp_path: Path) -> None:
+    folder = tmp_path / "arr-diagnostics"
+    (folder / "logs").mkdir(parents=True, mode=0o700)
+    (folder / "logs/radarr.log").write_text("x")
+    diagnose.share(folder, os.getuid(), os.getgid())
+    modes = [oct(p.stat().st_mode & 0o777) for p in (folder, folder / "logs", folder / "logs/radarr.log")]
+    assert modes == ["0o770", "0o770", "0o660"]

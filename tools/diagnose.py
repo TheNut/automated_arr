@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Find out why the apps are slow.
 
-    sudo python3 tools/diagnose.py [--hours 24]
+    sudo python3 tools/diagnose.py [--hours 24] [--group multimedia]
 
 Times what the apps depend on (DNS, internet, disk, media folders), collects the container logs and
 writes a summary. It changes nothing in your apps. Passwords, keys, tokens, email addresses and
@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime
+import grp
 import ipaddress
 import json
 import os
@@ -510,9 +511,17 @@ def check_logs(report: Report, items: list[dict], hours: int, folder: Path, clea
         report.add("  None found")
 
 
+def share(folder: Path, uid: int, gid: int) -> None:
+    """Give the results to one user and group. Nobody else can open them."""
+    for path in (*folder.rglob("*"), folder):
+        os.chown(path, uid, gid)
+        path.chmod(0o770 if path.is_dir() else 0o660)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--hours", type=int, default=24, help="how far back to read the logs (default 24)")
+    parser.add_argument("--group", help="group that may open the results (default: your own)")
     parser.add_argument("--probe", nargs="+", metavar="DNS", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.probe:
@@ -524,6 +533,14 @@ def main() -> int:
     if not shutil.which("docker"):
         print("Docker was not found on this machine.")
         return 1
+
+    gid = int(os.environ.get("SUDO_GID", 0))
+    if args.group:
+        try:
+            gid = grp.getgrnam(args.group).gr_gid
+        except KeyError:
+            print(f"There is no group called {args.group}.")
+            return 1
 
     os.umask(0o077)
     stamp = datetime.datetime.now()
@@ -550,9 +567,7 @@ def main() -> int:
     ]
     summary = clean("\n".join([*top, *report.lines])) + "\n"
     (folder / "summary.txt").write_text(summary, encoding="utf-8")
-    if os.environ.get("SUDO_UID"):
-        for path in (folder, *folder.rglob("*")):
-            os.chown(path, int(os.environ["SUDO_UID"]), int(os.environ.get("SUDO_GID", -1)))
+    share(folder, int(os.environ.get("SUDO_UID", 0)), gid)
     print("\n" + clean("\n".join(top)))
     print(f"\nFull summary: {folder / 'summary.txt'}\nLogs:         {folder / 'logs'}")
     return 0

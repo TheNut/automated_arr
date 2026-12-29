@@ -144,7 +144,7 @@ Run this on the server while the apps feel slow:
 sudo python3 tools/diagnose.py
 ```
 
-It takes 2 to 5 minutes and changes nothing in your apps. It times DNS, internet access, disks, media folders and each app, reads the last 24 hours of container logs (`--hours 48` for longer), and lists the most likely causes first. The results go in a new `arr-diagnostics-<date>` folder, which git ignores: `summary.txt` and one file per app in `logs`. Passwords, keys, tokens, email addresses and public IP addresses are removed, but look the files over before you share them.
+It takes 2 to 5 minutes and changes nothing in your apps. It times DNS, internet access, disks, media folders and each app, reads the last 24 hours of container logs (`--hours 48` for longer), and lists the most likely causes first. The results go in a new `arr-diagnostics-<date>` folder, which git ignores: `summary.txt` and one file per app in `logs`. You and your group can open them; add `--group multimedia` to give them to another group instead. Passwords, keys, tokens, email addresses and public IP addresses are removed, but look the files over before you share them.
 
 ## Development & Tests
 
