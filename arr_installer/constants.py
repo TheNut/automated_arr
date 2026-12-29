@@ -40,6 +40,8 @@ DOCKER_DROPIN_DIR = Path("/etc/systemd/system/docker.service.d")
 DOCKER_MOUNT_DROPIN = DOCKER_DROPIN_DIR / "arr-mounts.conf"
 DOCKER_WAIT_DROPIN = DOCKER_DROPIN_DIR / "arr-media-wait.conf"
 MEDIA_WAIT_SCRIPT = STACK_DIR / "wait-for-media.sh"
+VPN_WATCH_SCRIPT = Path("/usr/local/bin/vpngateway-watch")
+VPN_WATCH_UNIT = Path("/etc/systemd/system/vpngateway-watch.service")
 
 DOCKER_NETWORK = "arr_net"
 

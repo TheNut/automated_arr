@@ -62,6 +62,7 @@ from arr_installer.system.ubuntu import (
     ensure_system_packages,
     get_docker_gid,
 )
+from arr_installer.system.vpn_watch import vpn_watch_paused
 from arr_installer.ui.wizard import WizardResult, run_wizard
 from arr_installer.verify import run_verification
 
@@ -226,16 +227,17 @@ def execute_deployment(
         if result.secrets.admin_password
         else None
     )
-    stacks_down(apps_changing_port(state), console, dry_run=dry_run)
-    restart_jellyfin = change_own_jellyfin_port(state, console, dry_run=dry_run)
-    write_stack_files(
-        state,
-        console,
-        vpn_secrets=build_gluetun_secret_env(state.vpn, result.secrets) if state.vpn.enabled else None,
-        qbittorrent_login=new_login,
-        dry_run=dry_run,
-    )
-    stacks_up(state, console, dry_run=dry_run)
+    with vpn_watch_paused(state.vpn.enabled, console, dry_run=dry_run):
+        stacks_down(apps_changing_port(state), console, dry_run=dry_run)
+        restart_jellyfin = change_own_jellyfin_port(state, console, dry_run=dry_run)
+        write_stack_files(
+            state,
+            console,
+            vpn_secrets=build_gluetun_secret_env(state.vpn, result.secrets) if state.vpn.enabled else None,
+            qbittorrent_login=new_login,
+            dry_run=dry_run,
+        )
+        stacks_up(state, console, dry_run=dry_run)
     if restart_jellyfin:
         start_own_jellyfin(console)
         own_jellyfin_port = existing_jellyfin_port()

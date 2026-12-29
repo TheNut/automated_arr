@@ -134,6 +134,7 @@ At the end of installation, the Verification Dashboard automatically queries the
 | `/etc/arr-stack/.smbcredentials` | Root-only (`0600`) SMB credentials when SMB auth is used |
 | `/etc/systemd/system/docker.service.d/arr-mounts.conf` | Ensures Docker waits for a NAS mount made by the installer |
 | `/etc/systemd/system/docker.service.d/arr-media-wait.conf` | Makes Docker wait up to 3 minutes at boot for a media folder on a mount you made yourself (runs `/opt/arr-stack/wait-for-media.sh`) |
+| `/etc/systemd/system/vpngateway-watch.service` | Recreates VPN apps after the gateway restarts (runs `/usr/local/bin/vpngateway-watch`). Removed if you turn the VPN off |
 
 ## Development & Tests
 
@@ -159,7 +160,7 @@ sudo docker compose pull && sudo docker compose up -d   # Upgrade
 
 `sudo` is needed because each `.env` is readable by root only.
 
-- **After recreating or upgrading `vpngateway`,** redeploy every app that goes through it with `sudo docker compose up -d --force-recreate`. Re-running the installer does this for the apps it manages.
+- **When `vpngateway` restarts or is redeployed,** the apps behind it lose their network until they are recreated. The `vpngateway-watch` service does this within a minute or two of the gateway reconnecting, for every stack that contains `network_mode: container:vpngateway`. Stacks you took **Down** are left alone, but apps you only stopped are started again. See what it did with `sudo journalctl -u vpngateway-watch`.
 - **Ports of VPN-routed apps** are published in the `vpngateway` stack, not in the app's own stack.
 - **Changing ports:** re-run the installer and answer **Yes** to **Customize ports?**. It updates the links between apps and the Homepage dashboard too. Ports you changed in Dockge are picked up as the current values. qBittorrent has to use the same port inside and outside its container, so change that one through the installer.
 - **Your edits:** re-running the installer rewrites `compose.yaml`. A changed file is first saved as `compose.yaml.bak-<date>`. Your own lines in `.env`, and extra ports and variables on `vpngateway`, are kept.
