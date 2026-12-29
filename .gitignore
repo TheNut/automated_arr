@@ -24,3 +24,4 @@ Thumbs.db
 *.smbcredentials
 .jellyfin_apikey
 state.json
+arr-diagnostics-*/

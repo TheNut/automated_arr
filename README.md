@@ -136,6 +136,16 @@ At the end of installation, the Verification Dashboard automatically queries the
 | `/etc/systemd/system/docker.service.d/arr-media-wait.conf` | Makes Docker wait up to 3 minutes at boot for a media folder on a mount you made yourself (runs `/opt/arr-stack/wait-for-media.sh`) |
 | `/etc/systemd/system/vpngateway-watch.service` | Recreates VPN apps after the gateway restarts (runs `/usr/local/bin/vpngateway-watch`). Removed if you turn the VPN off |
 
+## Finding out why apps are slow
+
+Run this on the server while the apps feel slow:
+
+```bash
+sudo python3 tools/diagnose.py
+```
+
+It takes 2 to 5 minutes and changes nothing in your apps. It times DNS, internet access, disks, media folders and each app, reads the last 24 hours of container logs (`--hours 48` for longer), and lists the most likely causes first. The results go in a new `arr-diagnostics-<date>` folder, which git ignores: `summary.txt` and one file per app in `logs`. Passwords, keys, tokens, email addresses and public IP addresses are removed, but look the files over before you share them.
+
 ## Development & Tests
 
 ```bash
