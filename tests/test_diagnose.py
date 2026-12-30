@@ -84,3 +84,44 @@ def test_results_are_open_to_the_group_only(tmp_path: Path) -> None:
     diagnose.share(folder, os.getuid(), os.getgid())
     modes = [oct(p.stat().st_mode & 0o777) for p in (folder, folder / "logs", folder / "logs/radarr.log")]
     assert modes == ["0o770", "0o770", "0o660"]
+
+
+def _problem(line: str) -> str | None:
+    return next((label for label, pattern in diagnose.PROBLEMS if diagnose.re.search(pattern, line, diagnose.re.I)), None)
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        # Harmless lines seen on a real server
+        ("Migrating data source=/config/radarr.db;pooling=True;version=3;busytimeout=100", None),
+        ("SQLite connection string: Data Source=/config/data/jellyfin.db;Default Timeout=30", None),
+        ("POST /v1 body: {'maxTimeout': 60000, 'cmd': 'request.get'}", None),
+        ('Socket abc disconnected from client "poul" after 9ms (Reason: ping timeout)', None),
+        ("INFO::[__init__:429] All processes stopped", None),
+        ("ThemerrDB entry not found: Time Out for Rhythm", None),
+        # Real problems
+        ('"errorMessage":"timeout of 10000ms exceeded"', "timeouts"),
+        ("The request timed out", "timeouts"),
+        ("context deadline exceeded", "timeouts"),
+        ("httpx.ReadTimeout: read timeout", "timeouts"),
+        ("System.TimeoutException: failed", "timeouts"),
+        ("Request failed with status code 429", "rate limits"),
+        ("HTTP 429 Too Many Requests", "rate limits"),
+        ("getaddrinfo EAI_AGAIN covers.openlibrary.org", "DNS lookup failures"),
+    ],
+)
+def test_only_real_problems_are_counted(line: str, expected: str | None) -> None:
+    assert _problem(line) == expected
+
+
+def test_only_counts_since_the_app_started(monkeypatch, tmp_path: Path) -> None:
+    error = 'timeout of 10000ms exceeded {"upstreamHost":"image.tmdb.org"}\n'
+    log = f"2026-12-29T20:10:00.1Z {error}" * 50 + f"2026-12-29T21:05:00.1Z {error}" * 3
+    monkeypatch.setattr(diagnose.subprocess, "run", lambda *a, **k: diagnose.subprocess.CompletedProcess(a, 0, log))
+    report = diagnose.Report()
+    items = [{"name": "seerrng", "started": "2026-12-29T20:47:48"}]
+    diagnose.check_logs(report, items, 1, tmp_path / "logs", diagnose.Redactor(tmp_path))
+    text = "\n".join(report.lines)
+    assert "timeouts: 3  (image.tmdb.org x3)" in text and "50 more from before" in text
+    assert report.findings == []

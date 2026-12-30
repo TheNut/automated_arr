@@ -456,13 +456,25 @@ def check_storage(report: Report) -> None:
 PROBLEMS = (
     ("DNS lookup failures", r"EAI_AGAIN|ENOTFOUND|getaddrinfo|name or service not known|temporary failure in name|"
                             r"name does not resolve|resource temporarily unavailable \([\w.-]+:\d+\)|no such host"),
-    ("timeouts", r"timed? ?out|timeout (?:of|exceeded|error)|ETIMEDOUT|ECONNABORTED|deadline exceeded|HttpClient\.Timeout"),
+    ("timeouts", r"\btimed[ -]?out\b|(?<!ping )\btimeout (?:of|exceeded|error|expired|while|after)|ETIMEDOUT|ECONNABORTED|"
+                 r"\b(?:connect|connection|read|request|gateway)[ _-]timeout\b|Timeout(?:Error|Exception)|"
+                 r"deadline exceeded|HttpClient\.Timeout"),
     ("busy database", r"database (?:is|table is) locked|SQLITE_BUSY"),
     ("refused connections", r"ECONNREFUSED|connection refused"),
     ("dropped connections", r"ECONNRESET|connection reset|socket hang up|broken pipe"),
-    ("rate limits", r"\b429\b|too many requests|rate.?limit"),
+    ("rate limits", r"too many requests|\b(?:http|status|code|error)\W{0,3}(?:code\W{0,3})?429\b|"
+                    r"rate.?limit(?:ed|ing)?\b.{0,20}(?:exceed|reach|hit)|(?:exceed|reach|hit).{0,20}rate.?limit"),
     ("out of memory", r"out of memory|heap limit|OutOfMemory"),
 )
+
+
+def local_time(stamp: str) -> str:
+    """Turn Docker's UTC time into this server's own time."""
+    try:
+        moment = datetime.datetime.fromisoformat(stamp).replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return stamp
+    return moment.astimezone().strftime("%H:%M")
 
 
 def check_logs(report: Report, items: list[dict], hours: int, folder: Path, clean: Redactor) -> None:
@@ -484,9 +496,16 @@ def check_logs(report: Report, items: list[dict], hours: int, folder: Path, clea
         counts: collections.Counter = collections.Counter()
         hosts: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
         samples: collections.Counter = collections.Counter()
+        earlier = 0
+        latest = ""
         for line in text.splitlines():
             for label, pattern in PROBLEMS:
                 if re.search(pattern, line, re.I):
+                    # Docker's timestamps and start times are both in UTC
+                    if line[:19] < item["started"]:
+                        earlier += 1
+                        break
+                    latest = line[:16]
                     counts[label] += 1
                     host = re.search(r'"upstreamHost":"([^"]+)"|https?://([\w.-]+)|\(([\w-]+(?:\.[\w-]+)+):\d+\)', line)
                     if host:
@@ -494,10 +513,12 @@ def check_logs(report: Report, items: list[dict], hours: int, folder: Path, clea
                     body = re.sub(r"^\S+\s", "", line)
                     samples[re.sub(r"\d+", "#", body)[:170]] += 1
                     break
-        if not counts:
+        if not counts and not earlier:
             continue
         totals.update(counts)
-        report.add(f"  {item['name']}:")
+        report.add(f"  {item['name']} (since it started{f', latest {local_time(latest)}' if latest else ''}):")
+        if earlier:
+            report.add(f"      {earlier} more from before its last start, not counted here")
         for label, count in counts.most_common():
             top = ", ".join(f"{h} x{n}" for h, n in hosts[label].most_common(3))
             report.add(f"      {label}: {count}" + (f"  ({top})" if top else ""))
@@ -508,7 +529,7 @@ def check_logs(report: Report, items: list[dict], hours: int, folder: Path, clea
         for sample, count in samples.most_common(3):
             report.add(f"        {count}x {sample}")
     if not totals:
-        report.add("  None found")
+        report.add("  None since the apps last started")
 
 
 def share(folder: Path, uid: int, gid: int) -> None:
